@@ -1,0 +1,17 @@
+[
+  {
+    "op": "set_cell",
+    "id": "sheet1!B2",
+    "text": "125"
+  },
+  {
+    "op": "set_cell",
+    "id": "sheet1!C5",
+    "text": "=SUM(C2:C4)"
+  },
+  {
+    "op": "add_row",
+    "id": "sheet1",
+    "cells": ["Enterprise", "600", "720"]
+  }
+]

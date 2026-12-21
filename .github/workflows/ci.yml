@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python test verifiers
+        run: python3 -m pip install --quiet python-docx python-pptx openpyxl
+      - name: Build (gcc)
+        run: make clean && make
+      - name: Verify libc-only linkage
+        run: |
+          ldd ./docpatch
+          test "$(ldd ./docpatch | grep -c '=>')" -le 2
+      - name: Run full test suite
+        run: make test
+      - name: Run ASan + UBSan test suite
+        run: make test-asan
+      - name: Run benchmark smoke test
+        run: make bench
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python test verifiers
+        run: python3 -m pip install --quiet python-docx python-pptx openpyxl
+      - name: Build (clang)
+        run: make clean && make
+      - name: Run full test suite
+        run: make test
+      - name: Run ASan + UBSan test suite
+        run: make test-asan

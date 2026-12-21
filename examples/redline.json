@@ -1,0 +1,19 @@
+{
+  "track_changes": true,
+  "author": "Legal Review",
+  "ops": [
+    {
+      "op": "replace_text",
+      "id": "p_6",
+      "old": "sixty (60)",
+      "new": "thirty (30)"
+    },
+    {
+      "op": "add_comment",
+      "id": "p_6",
+      "anchor_text": "thirty (30)",
+      "text": "Shortened termination notice period per mutual agreement.",
+      "author": "Legal Review"
+    }
+  ]
+}

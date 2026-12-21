@@ -1,0 +1,51 @@
+# docpatch
+> Lossless, zero-dependency C11 document editing CLI and local stdio MCP server for .docx, .pptx, .xlsx, .html, .md, and .txt.
+
+## Build from GitHub
+git clone https://github.com/raman20/docpatch.git && cd docpatch && make
+
+## CLI Commands (stdout is always JSON except --help / --version)
+docpatch outline  <file>
+docpatch read     <file> [--xml] [--section|-s] <id> [id...]
+docpatch search   <file> [--regex|-E] <query>
+docpatch patch    <file> <ops.json | ->
+docpatch diff     <file> [version]
+docpatch revert   <file> [version]
+docpatch validate <file>
+docpatch create   <out.docx> [--from <input.md | ->] [--title "..."]
+docpatch mcp
+docpatch --version | -V
+docpatch --help    | -h
+
+## Exit Codes
+0 = success
+1 = usage, I/O, or runtime error
+2 = expected_hash conflict (atomic abort, file untouched) or validation failure
+
+## Patch JSON Schema
+Either a JSON array of ops: [ { ... }, ... ]
+Or a Tracked Changes wrapper (.docx): {"track_changes": true, "author": "Name", "date": "ISO8601Z", "ops": [ ... ]}
+
+Ops (any op accepts optional "expected_hash": "<12-hex>"):
+- {"op":"replace_text","id":"p_10","old":"a","new":"b","replace_all":false}
+- {"op":"replace_block","id":"p_4","text":"new text"}
+- {"op":"replace_section","id":"p_2","text":"new section body"}
+- {"op":"insert_after","id":"p_12","text":"new para","style":"Heading2"}
+- {"op":"delete","id":"p_13"}
+- {"op":"set_cell","id":"tbl_0_r1_c1","text":"42"}        # XLSX: "sheet1!B2", formulas "=SUM(B2:B4)"
+- {"op":"add_row","id":"tbl_0","cells":["A","B","C"]}      # XLSX: "id":"sheet1"
+- {"op":"delete_row","id":"tbl_0","row_index":2}
+- {"op":"edit_part","id":"fn_2","old":"a","new":"b"}       # hdr_*, ftr_*, fn_*, sN_noteM
+- {"op":"add_comment","id":"p_10","text":"note","anchor_text":"exact phrase","author":"Name"}
+- {"op":"accept_changes","revision_id":"10"}               # omit revision_id for all
+- {"op":"reject_changes","revision_id":"10"}               # omit revision_id for all
+
+## ID Conventions
+- DOCX: p_N, tbl_T_rR_cC, tbl_T_rR_cC_pP, hdr_N_pM, ftr_N_pM, fn_N, cmt_N
+- PPTX: sN_pM, sN_tblT_rR_cC, sN_noteM
+- XLSX: sheet1!B3, sheet1!1:5 (read range), sheet1 (add_row/delete_row)
+- HTML/MD/TXT: p_N, tbl_T_rR_cC
+
+## Local MCP Config (stdio JSON-RPC 2.0, 7 tools, ~481 tokens)
+{"mcpServers":{"docpatch":{"command":"/path/to/docpatch/docpatch","args":["mcp"]}}}
+Tools: doc_outline, doc_read, doc_search, doc_patch, doc_history, doc_validate, doc_create

@@ -1,0 +1,12 @@
+[
+  {
+    "op": "set_cell",
+    "id": "tbl_0_r2_c1",
+    "text": "$850"
+  },
+  {
+    "op": "add_row",
+    "id": "tbl_0",
+    "cells": ["Dedicated", "$4,800", "99.99%"]
+  }
+]

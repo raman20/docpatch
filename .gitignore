@@ -1,0 +1,13 @@
+# Compiled binaries & object files
+docpatch
+docpatch-asan
+*.o
+
+# Local snapshot sidecars
+.docpatch/
+
+# Test & build artifacts
+*.pdf
+__pycache__/
+*.pyc
+.DS_Store
