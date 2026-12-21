@@ -1,7 +1,7 @@
 #ifndef DH_H
 #define DH_H
 
-#define DOCPATCH_VERSION "0.1.0"
+#define DOCPATCH_VERSION "0.2.0"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -60,6 +60,7 @@ JVal       *json_obj_get(const JVal *obj, const char *key);
 const char *json_obj_str(const JVal *obj, const char *key);
 bool        json_obj_bool(const JVal *obj, const char *key, bool def);
 int         json_obj_int(const JVal *obj, const char *key, int def);
+double      json_obj_double(const JVal *obj, const char *key, double def);
 void        json_emit(Buf *b, const JVal *v);
 
 /* ---- Document Model ---- */
@@ -99,6 +100,8 @@ typedef struct {
     char      author[64];  /* for comments / extra metadata (e.g. sheet name) */
     char      date[40];    /* for comments / extra metadata (e.g. col count) */
     bool      has_tracked_changes;
+    int       col_span;    /* >1 for merged table cells (w:gridSpan) */
+    char      v_merge[12]; /* "restart" or "continue" (w:vMerge) */
 } Block;
 
 typedef struct {

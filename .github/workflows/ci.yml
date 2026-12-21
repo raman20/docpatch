@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install Python test verifiers
-        run: python3 -m pip install --quiet python-docx python-pptx openpyxl
+        run: python3 -m pip install --quiet --break-system-packages python-docx python-pptx openpyxl
       - name: Build (gcc)
         run: make clean && make
       - name: Verify libc-only linkage
@@ -27,11 +27,11 @@ jobs:
         run: make bench
 
   macos:
-    runs-on: macos-latest
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - name: Install Python test verifiers
-        run: python3 -m pip install --quiet python-docx python-pptx openpyxl
+        run: python3 -m pip install --quiet --break-system-packages python-docx python-pptx openpyxl
       - name: Build (clang)
         run: make clean && make
       - name: Run full test suite

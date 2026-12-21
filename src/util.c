@@ -460,6 +460,11 @@ int json_obj_int(const JVal *obj, const char *key, int def) {
     return (v && v->type == J_NUM) ? (int)v->nval : def;
 }
 
+double json_obj_double(const JVal *obj, const char *key, double def) {
+    JVal *v = json_obj_get(obj, key);
+    return (v && v->type == J_NUM) ? v->nval : def;
+}
+
 void json_emit(Buf *b, const JVal *v) {
     if (!v) { buf_puts(b, "null"); return; }
     switch (v->type) {

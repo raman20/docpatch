@@ -25,6 +25,8 @@ static void emit_block_json(Buf *out, const Doc *d, const Block *b, bool include
     buf_puts(out, ",\"hash\":"); buf_json_cstr(out, b->hash);
     if (b->author[0] && b->type != BLK_SHEET) { buf_puts(out, ",\"author\":"); buf_json_cstr(out, b->author); }
     if (b->date[0] && b->type != BLK_SHEET)   { buf_puts(out, ",\"date\":"); buf_json_cstr(out, b->date); }
+    if (b->col_span > 1) buf_printf(out, ",\"col_span\":%d", b->col_span);
+    if (b->v_merge[0]) { buf_puts(out, ",\"v_merge\":"); buf_json_cstr(out, b->v_merge); }
     if (b->has_tracked_changes) buf_puts(out, ",\"has_tracked_changes\":true");
     buf_puts(out, ",\"text\":"); buf_json_str(out, b->text, b->text_len);
     if (include_xml) {
@@ -401,7 +403,7 @@ static void usage(FILE *stream) {
         "  Array of ops, or wrapper {\"track_changes\":true,\"author\":\"...\",\"ops\":[...]}\n"
         "  Ops: replace_text (replace_all), replace_block, replace_section,\n"
         "       insert_after, delete, set_cell, add_row, delete_row, edit_part,\n"
-        "       add_comment (anchor_text), accept_changes, reject_changes\n"
+        "       add_comment (anchor_text), insert_image, accept_changes, reject_changes\n"
         "  Optional optimistic concurrency on any op: \"expected_hash\":\"<12-hex>\"\n"
         "\n"
         "Exit codes:\n"

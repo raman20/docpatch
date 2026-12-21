@@ -11,6 +11,14 @@ DOCX="$TMP/test.docx"
 MD="$TMP/test.md"
 cp "$ORIG_DOCX" "$DOCX"
 
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
 pass=0
 check_json() {
     local payload="$1"
@@ -33,7 +41,7 @@ check_json "$($BIN search "$DOCX" --regex '9[0-9]%')" \
     "assert d['count']>=3"
 
 echo "[2/9] DOCX hash-conflict atomicity (must abort and leave file untouched)..."
-SHA_BEFORE="$(sha256sum "$DOCX" | awk '{print $1}')"
+SHA_BEFORE="$(sha256_file "$DOCX")"
 set +e
 CONFLICT_OUT="$($BIN patch "$DOCX" - <<'EOF'
 [
@@ -44,7 +52,7 @@ EOF
 )"
 CONFLICT_RC=$?
 set -e
-SHA_AFTER="$(sha256sum "$DOCX" | awk '{print $1}')"
+SHA_AFTER="$(sha256_file "$DOCX")"
 check_json "$CONFLICT_OUT" \
     "assert $CONFLICT_RC == 2 and d['ok']==False and d['aborted']==True and d['failed_op_index']==1 and '$SHA_BEFORE'=='$SHA_AFTER'"
 
@@ -96,7 +104,7 @@ check_json "$($BIN diff "$DOCX" 1)" \
     "assert len(d['modified'])>=5 and any(a['id']=='cmt_0' for a in d['added'])"
 
 REV_OUT="$($BIN revert "$DOCX" 1)"
-SHA_REVERTED="$(sha256sum "$DOCX" | awk '{print $1}')"
+SHA_REVERTED="$(sha256_file "$DOCX")"
 check_json "$REV_OUT" \
     "assert d['reverted']==True and '$SHA_REVERTED'=='$SHA_BEFORE'"
 
@@ -128,7 +136,7 @@ Intro paragraph about latency.
 
 Footer note.
 EOF
-MD_SHA0="$(sha256sum "$MD" | awk '{print $1}')"
+MD_SHA0="$(sha256_file "$MD")"
 check_json "$($BIN outline "$MD")" \
     "assert d['format']=='md' and d['counts']['headings']==2 and d['counts']['cells']==6"
 
@@ -142,7 +150,7 @@ EOF
 check_json "$($BIN validate "$MD")" "assert d['valid']==True"
 check_json "$($BIN diff "$MD")" "assert len(d['modified'])>=2"
 $BIN revert "$MD" 1 >/dev/null
-MD_SHA1="$(sha256sum "$MD" | awk '{print $1}')"
+MD_SHA1="$(sha256_file "$MD")"
 python3 -c "assert '$MD_SHA0'=='$MD_SHA1'"
 pass=$((pass + 1))
 
@@ -201,7 +209,7 @@ echo "[10/10] CLI --version, --help, and deterministic exit codes (0, 1, 2)..."
 VER_OUT="$($BIN --version)"
 python3 - "$VER_OUT" <<'PY'
 import sys
-assert sys.argv[1].startswith("docpatch 0.1."), f"unexpected version: {sys.argv[1]}"
+assert sys.argv[1].startswith("docpatch 0.2."), f"unexpected version: {sys.argv[1]}"
 PY
 HELP_OUT="$($BIN --help)"
 python3 - "$HELP_OUT" <<'PY'

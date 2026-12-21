@@ -369,6 +369,29 @@ static void index_body(Doc *d, const char *entry_name, const char *s, size_t len
                                 } else {
                                     b.text = xml_extract_text(s, ri, ce, &b.text_len);
                                 }
+                                size_t tcprs = 0, tcpre = 0;
+                                if (xml_find_first_elem(s, ri, ce, "w:tcPr", &tcprs, &tcpre)) {
+                                    size_t gs_s = 0, gs_e = 0;
+                                    if (xml_find_first_elem(s, tcprs, tcpre, "w:gridSpan", &gs_s, &gs_e)) {
+                                        size_t ggt = xml_find_tag_end(s, gs_e, gs_s, NULL);
+                                        char gval[16] = "";
+                                        if (xml_get_attr(s + gs_s, ggt - gs_s + 1, "w:val", gval, sizeof(gval))) {
+                                            int span = atoi(gval);
+                                            if (span > 1) b.col_span = span;
+                                        }
+                                    }
+                                    size_t vm_s = 0, vm_e = 0;
+                                    if (xml_find_first_elem(s, tcprs, tcpre, "w:vMerge", &vm_s, &vm_e)) {
+                                        size_t vgt = xml_find_tag_end(s, vm_e, vm_s, NULL);
+                                        char vval[24] = "";
+                                        if (xml_get_attr(s + vm_s, vgt - vm_s + 1, "w:val", vval, sizeof(vval)) &&
+                                            strcmp(vval, "restart") == 0) {
+                                            snprintf(b.v_merge, sizeof(b.v_merge), "restart");
+                                        } else {
+                                            snprintf(b.v_merge, sizeof(b.v_merge), "continue");
+                                        }
+                                    }
+                                }
                                 b.has_tracked_changes = xml_span_has_tracked(s, ri, ce);
                                 hash_hex12(b.text, b.text_len, b.hash);
                                 doc_add_block(d, &b);
@@ -1445,6 +1468,198 @@ static int op_replace_section(Doc *d, const char *heading_id, const JVal *op,
     return 0;
 }
 
+/* ---- Zero-Dep PNG & JPEG Dimension Parser + insert_image ---- */
+
+static bool parse_image_dims(const uint8_t *buf, size_t len,
+                             const char **out_ext, const char **out_mime,
+                             uint32_t *out_w, uint32_t *out_h) {
+    /* PNG: 8-byte signature + IHDR chunk (width @ 16..19, height @ 20..23) */
+    if (len >= 24 &&
+        buf[0] == 0x89 && buf[1] == 'P' && buf[2] == 'N' && buf[3] == 'G' &&
+        buf[4] == 0x0D && buf[5] == 0x0A && buf[6] == 0x1A && buf[7] == 0x0A &&
+        buf[12] == 'I' && buf[13] == 'H' && buf[14] == 'D' && buf[15] == 'R') {
+        uint32_t w = ((uint32_t)buf[16] << 24) | ((uint32_t)buf[17] << 16) |
+                     ((uint32_t)buf[18] << 8)  |  (uint32_t)buf[19];
+        uint32_t h = ((uint32_t)buf[20] << 24) | ((uint32_t)buf[21] << 16) |
+                     ((uint32_t)buf[22] << 8)  |  (uint32_t)buf[23];
+        if (w == 0 || h == 0) return false;
+        *out_ext = "png"; *out_mime = "image/png"; *out_w = w; *out_h = h;
+        return true;
+    }
+    /* JPEG: SOI 0xFF 0xD8, scan markers to SOFn */
+    if (len >= 4 && buf[0] == 0xFF && buf[1] == 0xD8) {
+        size_t i = 2;
+        while (i + 3 < len) {
+            while (i < len && buf[i] != 0xFF) i++;
+            while (i < len && buf[i] == 0xFF) i++;
+            if (i >= len) break;
+            uint8_t m = buf[i++];
+            if (m == 0xD8 || m == 0xD9 || m == 0x01 || (m >= 0xD0 && m <= 0xD7)) continue;
+            if (i + 1 >= len) break;
+            uint16_t seglen = (uint16_t)(((uint16_t)buf[i] << 8) | buf[i + 1]);
+            if (seglen < 2 || i + seglen > len) break;
+            if ((m >= 0xC0 && m <= 0xC3) || (m >= 0xC5 && m <= 0xC7) ||
+                (m >= 0xC9 && m <= 0xCB) || (m >= 0xCD && m <= 0xCF)) {
+                if (seglen >= 7) {
+                    uint32_t h = ((uint32_t)buf[i + 3] << 8) | buf[i + 4];
+                    uint32_t w = ((uint32_t)buf[i + 5] << 8) | buf[i + 6];
+                    if (w == 0 || h == 0) return false;
+                    *out_ext = "jpg"; *out_mime = "image/jpeg"; *out_w = w; *out_h = h;
+                    return true;
+                }
+                return false;
+            }
+            i += seglen;
+        }
+    }
+    return false;
+}
+
+static int op_insert_image(Doc *d, Block *blk, const char *img_path,
+                           double width_inches, const char *alt,
+                           char *err, size_t err_cap) {
+    if (strcmp(blk->entry, "word/document.xml") != 0) {
+        snprintf(err, err_cap, "insert_image target must be a block in word/document.xml");
+        return -1;
+    }
+    if (width_inches <= 0.0 || width_inches > 20.0) width_inches = 5.0;
+
+    size_t img_len = 0;
+    char *img_bytes = read_entire_file(img_path, &img_len);
+    if (!img_bytes || img_len < 16) {
+        free(img_bytes);
+        snprintf(err, err_cap, "cannot read image file: %s", img_path);
+        return -1;
+    }
+
+    const char *ext = NULL, *mime = NULL;
+    uint32_t pw = 0, ph = 0;
+    if (!parse_image_dims((const uint8_t *)img_bytes, img_len, &ext, &mime, &pw, &ph)) {
+        free(img_bytes);
+        snprintf(err, err_cap, "unsupported or invalid PNG/JPEG image: %s", img_path);
+        return -1;
+    }
+
+    long long cx = (long long)(width_inches * 914400.0 + 0.5);
+    long long cy = (long long)((double)cx * (double)ph / (double)pw + 0.5);
+    if (cy < 1) cy = 1;
+
+    /* Pick next unused word/media/imageN.* across all extensions (keeps imageN & docPr id unique) */
+    int img_num = 1;
+    char media_entry[96], rel_target[64], prefix[48];
+    for (;;) {
+        snprintf(prefix, sizeof(prefix), "word/media/image%d.", img_num);
+        size_t plen = strlen(prefix);
+        bool used = false;
+        for (size_t i = 0; i < d->n_entries; i++) {
+            if (strncmp(d->entries[i].name, prefix, plen) == 0) { used = true; break; }
+        }
+        if (!used) break;
+        img_num++;
+    }
+    snprintf(media_entry, sizeof(media_entry), "word/media/image%d.%s", img_num, ext);
+    snprintf(rel_target, sizeof(rel_target), "media/image%d.%s", img_num, ext);
+
+    /* Save target insertion offset before ooxml_add_entry may realloc d->entries */
+    size_t insert_at = blk->end;
+
+    /* Add image bytes into ZIP */
+    if (!ooxml_add_entry(d, media_entry, img_bytes, img_len)) {
+        free(img_bytes);
+        snprintf(err, err_cap, "failed adding image entry to archive");
+        return -1;
+    }
+    free(img_bytes);
+
+    /* Ensure [Content_Types].xml declares <Default Extension="..." ContentType="..."/> before Overrides */
+    ZipEntry *ct = ooxml_find_entry(d, "[Content_Types].xml");
+    if (ct && ct->data) {
+        char needle[48];
+        snprintf(needle, sizeof(needle), "Extension=\"%s\"", ext);
+        if (!strstr((const char *)ct->data, needle)) {
+            const char *ts = strstr((const char *)ct->data, "<Types");
+            if (ts) {
+                size_t toff = (size_t)(ts - (const char *)ct->data);
+                size_t tgt = xml_find_tag_end((const char *)ct->data, ct->size, toff, NULL);
+                if (tgt < ct->size) {
+                    Buf def; buf_init(&def);
+                    buf_printf(&def, "<Default Extension=\"%s\" ContentType=\"%s\"/>", ext, mime);
+                    ooxml_splice_entry(ct, tgt + 1, tgt + 1, def.data, def.len);
+                    buf_free(&def);
+                }
+            }
+        }
+    }
+
+    /* Wire image relationship in word/_rels/document.xml.rels */
+    ZipEntry *rels = ooxml_find_entry(d, "word/_rels/document.xml.rels");
+    if (!rels || !rels->data) {
+        snprintf(err, err_cap, "missing word/_rels/document.xml.rels");
+        return -1;
+    }
+    int max_rid = 0;
+    const char *rp = (const char *)rels->data;
+    while ((rp = strstr(rp, "Id=\"rId")) != NULL) {
+        int num = atoi(rp + 7);
+        if (num > max_rid) max_rid = num;
+        rp += 7;
+    }
+    int rid_num = max_rid + 1;
+    const char *rclose = strstr((const char *)rels->data, "</Relationships>");
+    if (!rclose) {
+        snprintf(err, err_cap, "malformed word/_rels/document.xml.rels");
+        return -1;
+    }
+    size_t roff = (size_t)(rclose - (const char *)rels->data);
+    Buf rel; buf_init(&rel);
+    buf_printf(&rel,
+        "<Relationship Id=\"rId%d\" "
+        "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" "
+        "Target=\"%s\"/>", rid_num, rel_target);
+    ooxml_splice_entry(rels, roff, roff, rel.data, rel.len);
+    buf_free(&rel);
+
+    /* Insert drawing paragraph into word/document.xml */
+    ZipEntry *doc_xml = ooxml_find_entry(d, "word/document.xml");
+    if (!doc_xml || !doc_xml->data || insert_at > doc_xml->size) {
+        snprintf(err, err_cap, "missing word/document.xml");
+        return -1;
+    }
+    int docpr_id = 100 + img_num;
+    const char *descr = (alt && alt[0]) ? alt : rel_target;
+
+    Buf dp; buf_init(&dp);
+    buf_puts(&dp,
+        "<w:p><w:r><w:drawing>"
+        "<wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" "
+        "xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\">");
+    buf_printf(&dp, "<wp:extent cx=\"%lld\" cy=\"%lld\"/>", cx, cy);
+    buf_printf(&dp, "<wp:docPr id=\"%d\" name=\"Picture %d\" descr=\"", docpr_id, img_num);
+    buf_xml_escape(&dp, descr, strlen(descr));
+    buf_puts(&dp,
+        "\"/><wp:cNvGraphicFramePr>"
+        "<a:graphicFrameLocks xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" noChangeAspect=\"1\"/>"
+        "</wp:cNvGraphicFramePr>"
+        "<a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">"
+        "<a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">"
+        "<pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">"
+        "<pic:nvPicPr>");
+    buf_printf(&dp, "<pic:cNvPr id=\"%d\" name=\"image%d.%s\" descr=\"", docpr_id, img_num, ext);
+    buf_xml_escape(&dp, descr, strlen(descr));
+    buf_puts(&dp, "\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>");
+    buf_printf(&dp,
+        "<a:blip xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" r:embed=\"rId%d\"/>"
+        "<a:stretch><a:fillRect/></a:stretch></pic:blipFill>"
+        "<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"%lld\" cy=\"%lld\"/></a:xfrm>"
+        "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr>"
+        "</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+        rid_num, cx, cy);
+
+    ooxml_splice_entry(doc_xml, insert_at, insert_at, dp.data, dp.len);
+    buf_free(&dp);
+    return img_num;
+}
+
 /* ---- Main DOCX Op Dispatcher ---- */
 int docx_apply_op(Doc *d, const JVal *op, const PatchOpts *opts, Buf *diff_out,
                   char *err, size_t err_cap) {
@@ -1472,6 +1687,7 @@ int docx_apply_op(Doc *d, const JVal *op, const PatchOpts *opts, Buf *diff_out,
     }
 
     const char *id = json_obj_str(op, "id");
+    if (!id && strcmp(kind, "insert_image") == 0) id = json_obj_str(op, "after_id");
     const char *exp_hash = json_obj_str(op, "expected_hash");
     if (!id) { snprintf(err, err_cap, "patch op '%s' missing 'id'", kind); return -1; }
 
@@ -1611,6 +1827,18 @@ int docx_apply_op(Doc *d, const JVal *op, const PatchOpts *opts, Buf *diff_out,
         if (op_delete_row(e, blk, ridx, err, err_cap) != 0) { free(before_text); return -1; }
     } else if (strcmp(kind, "replace_section") == 0) {
         if (op_replace_section(d, target_id, op, err, err_cap) != 0) { free(before_text); return -1; }
+    } else if (strcmp(kind, "insert_image") == 0) {
+        const char *img_path = json_obj_str(op, "path");
+        double width_in = json_obj_double(op, "width_inches", 5.0);
+        const char *alt = json_obj_str(op, "alt");
+        if (!img_path || !img_path[0]) {
+            free(before_text);
+            snprintf(err, err_cap, "insert_image requires 'path'");
+            return -1;
+        }
+        int inum = op_insert_image(d, blk, img_path, width_in, alt, err, err_cap);
+        if (inum < 0) { free(before_text); return -1; }
+        snprintf(result_id, sizeof(result_id), "img_%d", inum);
     } else {
         free(before_text);
         snprintf(err, err_cap, "unknown op: %s", kind);

@@ -1,0 +1,92 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install aarch64 cross-compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu
+      - name: Build docpatch-linux-x86_64
+        run: |
+          make clean && make
+          strip docpatch
+          ldd ./docpatch
+          test "$(ldd ./docpatch | grep -c '=>')" -le 2
+          mkdir -p release-assets
+          cp docpatch release-assets/docpatch-linux-x86_64
+      - name: Build docpatch-linux-aarch64
+        run: |
+          make clean && make CC=aarch64-linux-gnu-gcc
+          aarch64-linux-gnu-strip docpatch
+          file docpatch | grep -q "ARM aarch64"
+          cp docpatch release-assets/docpatch-linux-aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-assets
+          path: release-assets/*
+
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build docpatch-darwin-arm64
+        run: |
+          make clean && make CC="clang -arch arm64"
+          strip docpatch
+          file docpatch | grep -q "arm64"
+          mkdir -p release-assets
+          cp docpatch release-assets/docpatch-darwin-arm64
+      - name: Build docpatch-darwin-x86_64
+        run: |
+          make clean && make CC="clang -arch x86_64"
+          strip docpatch
+          file docpatch | grep -q "x86_64"
+          cp docpatch release-assets/docpatch-darwin-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-assets
+          path: release-assets/*
+
+  publish:
+    needs: [build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Assemble release assets & SHA256SUMS.txt
+        run: |
+          mkdir -p dist-release
+          cp artifacts/linux-assets/* artifacts/macos-assets/* dist-release/
+          chmod +x dist-release/docpatch-*
+          (cd dist-release && sha256sum docpatch-* > SHA256SUMS.txt)
+          ls -lh dist-release/
+          cat dist-release/SHA256SUMS.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-release/* --clobber
+          else
+            gh release create "$TAG" dist-release/*               --title "docpatch $TAG"               --generate-notes
+          fi

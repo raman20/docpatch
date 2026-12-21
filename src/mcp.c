@@ -13,7 +13,7 @@ static const char *TOOLS_JSON =
   "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"ids\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"xml\":{\"type\":\"boolean\"},\"section\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"ids\"]}},"
 "{\"name\":\"doc_search\",\"description\":\"Literal or regex search returning matching IDs, hashes, and snippets.\","
   "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"regex\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"query\"]}},"
-"{\"name\":\"doc_patch\",\"description\":\"Atomic hash-checked patch ops (replace_text/block/section, insert_after, delete, set_cell, add/delete_row, edit_part, add_comment, accept/reject_changes).\","
+"{\"name\":\"doc_patch\",\"description\":\"Atomic hash-checked patch ops (replace_text/block/section, insert_after, delete, set_cell, add/delete_row, edit_part, add_comment, insert_image, accept/reject_changes).\","
   "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"ops\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}},\"track_changes\":{\"type\":\"boolean\"},\"author\":{\"type\":\"string\"}},\"required\":[\"path\",\"ops\"]}},"
 "{\"name\":\"doc_history\",\"description\":\"Diff against or revert to a local snapshot.\","
   "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"action\":{\"type\":\"string\",\"enum\":[\"diff\",\"revert\"]},\"version\":{\"type\":\"integer\"}},\"required\":[\"path\",\"action\"]}},"

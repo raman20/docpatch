@@ -355,6 +355,7 @@ static void build_cell_xml(Buf *out, const char *cref, const char *style_idx,
     buf_printf(out, "<c r=\"%s\"", cref);
     if (style_idx && style_idx[0]) buf_printf(out, " s=\"%s\"", style_idx);
 
+    if ((!formula || !formula[0]) && text_str && text_str[0] == '=') formula = text_str;
     if (formula && formula[0]) {
         const char *f = (formula[0] == '=') ? formula + 1 : formula;
         buf_puts(out, "><f>");
@@ -682,6 +683,52 @@ static int op_xlsx_delete_row(ZipEntry *e, int target_row, char *err, size_t err
 
 /* ---- XLSX Patch Dispatcher ---- */
 
+/* Ensure xl/workbook.xml sets <calcPr ... fullCalcOnLoad="1"/> so Excel/LibreOffice recalculate formulas */
+static bool xlsx_has_formulas(const Doc *d) {
+    for (size_t i = 0; i < d->n_blocks; i++) {
+        if (d->blocks[i].type == BLK_CELL && d->blocks[i].style[0] == '=') return true;
+    }
+    return false;
+}
+
+static void xlsx_ensure_full_calc_on_load(Doc *d) {
+    ZipEntry *wb = ooxml_find_entry(d, "xl/workbook.xml");
+    if (!wb || !wb->data || wb->size == 0) return;
+    const char *s = (const char *)wb->data;
+    size_t len = wb->size;
+
+    size_t cs = 0, ce = 0;
+    if (xml_find_first_elem(s, 0, len, "calcPr", &cs, &ce)) {
+        bool sc = false;
+        size_t gt = xml_find_tag_end(s, ce, cs, &sc);
+        char cur[16] = "";
+        if (xml_get_attr(s + cs, gt - cs + 1, "fullCalcOnLoad", cur, sizeof(cur))) {
+            if (strcmp(cur, "1") == 0 || strcmp(cur, "true") == 0) return;
+            /* Replace existing fullCalcOnLoad="..." value */
+            const char *attr = strstr(s + cs, "fullCalcOnLoad=");
+            if (attr && (size_t)(attr - s) < gt) {
+                const char *q1 = strchr(attr, '"');
+                const char *q2 = q1 ? strchr(q1 + 1, '"') : NULL;
+                if (q1 && q2 && (size_t)(q2 - s) < gt) {
+                    ooxml_splice_entry(wb, (size_t)(q1 + 1 - s), (size_t)(q2 - s), "1", 1);
+                    return;
+                }
+            }
+        }
+        size_t ins = sc ? (gt - 1) : gt;
+        const char *add = " fullCalcOnLoad=\"1\"";
+        ooxml_splice_entry(wb, ins, ins, add, strlen(add));
+        return;
+    }
+
+    const char *close = strstr(s, "</workbook>");
+    if (close) {
+        size_t off = (size_t)(close - s);
+        const char *tag = "<calcPr fullCalcOnLoad=\"1\"/>";
+        ooxml_splice_entry(wb, off, off, tag, strlen(tag));
+    }
+}
+
 int xlsx_apply_op(Doc *d, const JVal *op, const PatchOpts *opts, Buf *diff_out,
                   char *err, size_t err_cap) {
     (void)opts;
@@ -766,6 +813,11 @@ int xlsx_apply_op(Doc *d, const JVal *op, const PatchOpts *opts, Buf *diff_out,
             }
         }
         buf_free(&cxml);
+
+        bool edited_formula = (formula && formula[0]) || (text_s && text_s[0] == '=');
+        if (edited_formula || xlsx_has_formulas(d)) {
+            xlsx_ensure_full_calc_on_load(d);
+        }
 
         if (xlsx_reindex(d, err, err_cap) != 0) { free(before_text); return -1; }
         Block *after = doc_find_block(d, norm_id);

@@ -1,7 +1,10 @@
 # docpatch
 > Lossless, zero-dependency C11 document editing CLI and local stdio MCP server for .docx, .pptx, .xlsx, .html, .md, and .txt.
 
-## Build from GitHub
+## Install (GitHub-Only)
+# 1-line prebuilt binary (Linux/macOS, x86_64/arm64, SHA-256 verified):
+curl -fsSL https://raw.githubusercontent.com/raman20/docpatch/main/install.sh | sh
+# Or build from source (~3s, cc + make):
 git clone https://github.com/raman20/docpatch.git && cd docpatch && make
 
 ## CLI Commands (stdout is always JSON except --help / --version)
@@ -32,20 +35,21 @@ Ops (any op accepts optional "expected_hash": "<12-hex>"):
 - {"op":"replace_section","id":"p_2","text":"new section body"}
 - {"op":"insert_after","id":"p_12","text":"new para","style":"Heading2"}
 - {"op":"delete","id":"p_13"}
-- {"op":"set_cell","id":"tbl_0_r1_c1","text":"42"}        # XLSX: "sheet1!B2", formulas "=SUM(B2:B4)"
-- {"op":"add_row","id":"tbl_0","cells":["A","B","C"]}      # XLSX: "id":"sheet1"
-- {"op":"delete_row","id":"tbl_0","row_index":2}
+- {"op":"set_cell","id":"tbl_0_r1_c1","text":"42"}        # XLSX: "sheet1!B2", formulas "=SUM(B2:B4)" auto-set fullCalcOnLoad="1"
+- {"op":"add_row","id":"tbl_0","cells":["A","B","C"]}      # XLSX: "sheet":"sheet1"
+- {"op":"delete_row","id":"tbl_0","row_index":2}           # XLSX: "sheet":"sheet1","row":3
 - {"op":"edit_part","id":"fn_2","old":"a","new":"b"}       # hdr_*, ftr_*, fn_*, sN_noteM
 - {"op":"add_comment","id":"p_10","text":"note","anchor_text":"exact phrase","author":"Name"}
+- {"op":"insert_image","after_id":"p_2","path":"/path/img.png","width_inches":4.0,"alt":"Diagram"}  # .docx PNG/JPEG
 - {"op":"accept_changes","revision_id":"10"}               # omit revision_id for all
 - {"op":"reject_changes","revision_id":"10"}               # omit revision_id for all
 
 ## ID Conventions
-- DOCX: p_N, tbl_T_rR_cC, tbl_T_rR_cC_pP, hdr_N_pM, ftr_N_pM, fn_N, cmt_N
+- DOCX: p_N, tbl_T_rR_cC (includes col_span/v_merge when merged), tbl_T_rR_cC_pP, hdr_N_pM, ftr_N_pM, fn_N, cmt_N
 - PPTX: sN_pM, sN_tblT_rR_cC, sN_noteM
 - XLSX: sheet1!B3, sheet1!1:5 (read range), sheet1 (add_row/delete_row)
 - HTML/MD/TXT: p_N, tbl_T_rR_cC
 
-## Local MCP Config (stdio JSON-RPC 2.0, 7 tools, ~481 tokens)
-{"mcpServers":{"docpatch":{"command":"/path/to/docpatch/docpatch","args":["mcp"]}}}
+## Local MCP Config (stdio JSON-RPC 2.0, 7 tools, ~484 tokens)
+{"mcpServers":{"docpatch":{"command":"docpatch","args":["mcp"]}}}
 Tools: doc_outline, doc_read, doc_search, doc_patch, doc_history, doc_validate, doc_create

@@ -1,20 +1,20 @@
 ---
 name: docpatch
-description: Lossless, zero-dependency CLI & MCP engine for reading, searching, patching, redlining, validating, and creating .docx, .pptx, .xlsx, .html, .md, and .txt files locally.
+description: Lossless, zero-dependency CLI & MCP engine for reading, searching, patching, redlining, embedding images, validating, and creating .docx, .pptx, .xlsx, .html, .md, and .txt files locally.
 ---
 
 # docpatch
 
-Use `docpatch` whenever you need to inspect or edit office documents (`.docx`, `.pptx`, `.xlsx`) or text/web documents (`.html`, `.md`, `.txt`) without destroying formatting, styles, headers, footnotes, formulas, or untouched XML parts.
+Use `docpatch` whenever you need to inspect or edit OOXML office documents (`.docx`, `.pptx`, `.xlsx`) or web/text documents (`.html`, `.md`, `.txt`) without destroying formatting, styles, headers, footnotes, formulas, or untouched XML parts.
 
-## Install / Build from GitHub (3 seconds, zero deps)
-
-Requires only a C11 compiler (`cc` / `gcc` / `clang`) and `make`:
+## Install (1-Line GitHub Release or Build from Source)
 
 ```bash
-git clone https://github.com/raman20/docpatch.git
-cd docpatch && make
-# Optional: make install PREFIX=$HOME/.local
+# Prebuilt binary with SHA-256 verification (Linux/macOS, x86_64/arm64)
+curl -fsSL https://raw.githubusercontent.com/raman20/docpatch/main/install.sh | sh
+
+# Or build from source in ~3s (needs only cc + make)
+git clone https://github.com/raman20/docpatch.git && cd docpatch && make
 ```
 
 ## Core Agent Loop (`outline -> read -> patch -> validate`)
@@ -25,7 +25,7 @@ Always follow this loop so edits are deterministic, hash-checked, and lossless:
    ```bash
    docpatch outline contract.docx
    ```
-2. **Locate or read only target blocks/sections** (gets exact `id` and 12-hex `hash`):
+2. **Locate or read only target blocks/sections** (gets exact `id`, 12-hex `hash`, and merged-cell `col_span`/`v_merge` metadata):
    ```bash
    docpatch search contract.docx "sixty"
    docpatch read contract.docx p_10 tbl_0_r1_c1
@@ -69,9 +69,9 @@ Resolve pending redlines with `{"op":"accept_changes"}` or `{"op":"reject_change
 
 | Format | Block IDs | Notes |
 | --- | --- | --- |
-| `.docx` | `p_N`, `tbl_T_rR_cC` (`_pN`), `hdr_N_pM`, `ftr_N_pM`, `fn_N`, `cmt_N` | Cross-run patching, Tracked Changes, sub-range comments, `add_row`/`delete_row` |
+| `.docx` | `p_N`, `tbl_T_rR_cC` (`_pN`), `hdr_N_pM`, `ftr_N_pM`, `fn_N`, `cmt_N` | Cross-run patching, Tracked Changes, sub-range comments, `insert_image` (PNG/JPEG), `col_span`/`v_merge`, `add_row`/`delete_row` |
 | `.pptx` | `sN_pM`, `sN_tblT_rR_cC`, `sN_noteM` | Cross-`<a:r>` run patching, table cells, speaker notes |
-| `.xlsx` | `sheet1!B3`, `sheet1!1:5` (read), `sheet1` (`add_row`/`delete_row`) | Preserves styles `s="..."`, supports formulas (`=SUM(...)`), untouched sheets byte-identical |
+| `.xlsx` | `sheet1!B3`, `sheet1!1:5` (read), `sheet1` (`add_row`/`delete_row`) | Preserves styles `s="..."`, strips stale `<v>` & sets `fullCalcOnLoad="1"` for formulas |
 | `.html` | `p_N`, `tbl_T_rR_cC` | Byte-range tag splicing; preserves all classes, attributes, inline styles |
 | `.md` | `p_N`, `tbl_T_rR_cC` | Headings, paragraphs, fenced code, GFM tables |
 | `.txt` | `p_N` | Plain-text paragraphs & heading blocks |
@@ -83,11 +83,12 @@ Resolve pending redlines with `{"op":"accept_changes"}` or `{"op":"reject_change
 - `replace_section`: `{op, id, text, expected_hash?}` (replaces heading's body up to next heading of equal/higher level)
 - `insert_after`: `{op, id, text, style?, expected_hash?}`
 - `delete`: `{op, id, expected_hash?}`
-- `set_cell`: `{op, id, text, expected_hash?}`
-- `add_row`: `{op, id, cells:[...], after_row?}`
-- `delete_row`: `{op, id, row_index}`
+- `set_cell`: `{op, id, text|value|formula, expected_hash?}`
+- `add_row`: `{op, id|sheet, cells:[...], row_index?}`
+- `delete_row`: `{op, id|sheet, row_index|row}`
 - `edit_part`: `{op, id, old, new, expected_hash?}` (headers, footers, footnotes, slide notes)
 - `add_comment`: `{op, id, text, anchor_text?, author?, date?}` (`.docx`)
+- `insert_image`: `{op, after_id, path, width_inches?, alt?, expected_hash?}` (`.docx`, PNG/JPEG, preserves aspect ratio)
 - `accept_changes` / `reject_changes`: `{op, revision_id?}` (`.docx`)
 
 ## Creating New `.docx` Files
@@ -96,13 +97,13 @@ Resolve pending redlines with `{"op":"accept_changes"}` or `{"op":"reject_change
 docpatch create memo.docx --from draft.md --title "Q4 Architecture Memo"
 ```
 
-## Local Stdio MCP Setup (7 tools, ~481 tokens)
+## Local Stdio MCP Setup (7 tools, ~484 tokens)
 
 ```json
 {
   "mcpServers": {
     "docpatch": {
-      "command": "/path/to/docpatch/docpatch",
+      "command": "docpatch",
       "args": ["mcp"]
     }
   }

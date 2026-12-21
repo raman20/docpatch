@@ -4,6 +4,8 @@
 import hashlib
 import json
 import os
+import struct
+import zlib
 import shutil
 import statistics
 import subprocess
@@ -250,7 +252,12 @@ def test_xlsx(tmp):
 
     after_hashes = zip_hashes(path)
     changed = {k for k in orig_hashes if orig_hashes[k] != after_hashes[k]}
-    assert changed == {"xl/worksheets/sheet1.xml"}, f"expected ONLY sheet1.xml changed, got {changed}"
+    assert changed.issubset({"xl/worksheets/sheet1.xml", "xl/workbook.xml"}), f"unexpected changed entries: {changed}"
+    with zipfile.ZipFile(path) as zf:
+        wb_xml = zf.read("xl/workbook.xml").decode("utf-8")
+        assert 'fullCalcOnLoad="1"' in wb_xml, f"missing fullCalcOnLoad=1 in workbook.xml: {wb_xml}"
+        sh_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        assert "<f>AVERAGE(B2:B4)</f></c>" in sh_xml, "formula cell should have no stale <v>"
     untouched = len(orig_hashes) - len(changed)
 
     _, v = run_json([BIN, "validate", path])
@@ -405,11 +412,141 @@ def bench_v2(tmp):
     print(f"  create (.md -> .docx): {t_create:.2f} ms")
 
 
+
+def make_tiny_png(path, w=200, h=100):
+    """Create a valid RGB PNG using Python stdlib only."""
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    raw = b"".join(b"\x00" + b"\x1f\x4e\x79" * w for _ in range(h))
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    with open(path, "wb") as f:
+        f.write(png)
+
+
+def make_tiny_jpeg(path, w=320, h=160):
+    """Create a minimal valid SOF0 JPEG header+EOI for dimension/embedding test."""
+    # SOI + APP0 + SOF0 (precision=8, height, width, 1 component) + EOI
+    app0 = b"\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    sof0_body = struct.pack(">BHHBBBB", 8, h, w, 1, 1, 0x11, 0)
+    sof0 = b"\xff\xc0" + struct.pack(">H", len(sof0_body) + 2) + sof0_body
+    with open(path, "wb") as f:
+        f.write(b"\xff\xd8" + app0 + sof0 + b"\xff\xd9")
+
+
+def test_v020_features(tmp):
+    print("[v0.2 4/4] DOCX insert_image (PNG+JPEG) & merged-cell metadata (gridSpan/vMerge)...")
+    # 1. insert_image PNG + JPEG
+    md_path = os.path.join(tmp, "img_doc.md")
+    docx_path = os.path.join(tmp, "img_doc.docx")
+    with open(md_path, "w") as f:
+        f.write("# Architecture\n\nOverview paragraph.\n\n## Diagram\n\nDetails below.\n")
+    run_json([BIN, "create", docx_path, "--from", md_path])
+
+    png_path = os.path.join(tmp, "arch.png")
+    jpg_path = os.path.join(tmp, "photo.jpg")
+    make_tiny_png(png_path, w=200, h=100)   # 2:1 aspect
+    make_tiny_jpeg(jpg_path, w=320, h=160)  # 2:1 aspect
+
+    _, pres = run_json([BIN, "patch", docx_path, "-"], [
+        {"op": "insert_image", "after_id": "p_1", "path": png_path, "width_inches": 4.0, "alt": "Architecture diagram"},
+        {"op": "insert_image", "after_id": "p_3", "path": jpg_path, "width_inches": 3.0, "alt": "Photo <1> & test"},
+    ])
+    assert pres["ok"] is True and pres["applied"] == 2
+
+    _, v = run_json([BIN, "validate", docx_path])
+    assert v["valid"] is True
+    verify_xml_all(docx_path)
+
+    with zipfile.ZipFile(docx_path) as zf:
+        names = set(zf.namelist())
+        assert "word/media/image1.png" in names
+        assert "word/media/image2.jpg" in names
+        ct = zf.read("[Content_Types].xml").decode("utf-8")
+        assert 'Extension="png"' in ct and 'Extension="jpg"' in ct
+        assert ct.index('Extension="png"') < ct.index("<Override")
+        rels = zf.read("word/_rels/document.xml.rels").decode("utf-8")
+        assert "media/image1.png" in rels and "media/image2.jpg" in rels
+        dxml = zf.read("word/document.xml").decode("utf-8")
+        # 4.0 in * 914400 = 3657600, 2:1 aspect => cy = 1828800
+        assert 'cx="3657600" cy="1828800"' in dxml
+        # 3.0 in * 914400 = 2743200, 2:1 aspect => cy = 1371600
+        assert 'cx="2743200" cy="1371600"' in dxml
+        assert 'descr="Architecture diagram"' in dxml
+        assert 'descr="Photo &lt;1&gt; &amp; test"' in dxml
+
+    d_py = docx.Document(docx_path)
+    assert len(d_py.inline_shapes) == 2
+    pdf_sz = verify_soffice_pdf(docx_path, tmp, "insert_image")
+
+    # 2. Merged-cell metadata (w:gridSpan + w:vMerge)
+    merge_docx = os.path.join(tmp, "merged.docx")
+    run_json([BIN, "create", merge_docx, "--title", "Merged Table Test"])
+    with zipfile.ZipFile(merge_docx, "r") as zin:
+        entries = {info.filename: zin.read(info.filename) for info in zin.infolist()}
+    dxml = entries["word/document.xml"].decode("utf-8")
+    merged_tbl = (
+        "<w:tbl>"
+        "<w:tr>"
+        "<w:tc><w:tcPr><w:gridSpan w:val=\"2\"/></w:tcPr><w:p><w:r><w:t>Span Header</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>Right</w:t></w:r></w:p></w:tc>"
+        "</w:tr>"
+        "<w:tr>"
+        "<w:tc><w:tcPr><w:vMerge w:val=\"restart\"/></w:tcPr><w:p><w:r><w:t>Group A</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>Row 1</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>10</w:t></w:r></w:p></w:tc>"
+        "</w:tr>"
+        "<w:tr>"
+        "<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p><w:r><w:t/></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>Row 2</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>20</w:t></w:r></w:p></w:tc>"
+        "</w:tr>"
+        "</w:tbl>"
+    )
+    idx = dxml.index("<w:sectPr")
+    entries["word/document.xml"] = (dxml[:idx] + merged_tbl + dxml[idx:]).encode("utf-8")
+    with zipfile.ZipFile(merge_docx, "w", zipfile.ZIP_DEFLATED) as zout:
+        for k, vdata in entries.items():
+            zout.writestr(k, vdata)
+
+    _, mrd = run_json([BIN, "read", merge_docx, "tbl_0_r0_c0", "tbl_0_r0_c1", "tbl_0_r1_c0", "tbl_0_r2_c0"])
+    mb = {b["id"]: b for b in mrd["blocks"]}
+    assert mb["tbl_0_r0_c0"].get("col_span") == 2
+    assert "col_span" not in mb["tbl_0_r0_c1"]
+    assert mb["tbl_0_r1_c0"].get("v_merge") == "restart"
+    assert mb["tbl_0_r2_c0"].get("v_merge") == "continue"
+    # 3. XLSX stale-<v> stripping + fullCalcOnLoad="1" injection when missing
+    calc_xlsx = os.path.join(tmp, "calc.xlsx")
+    build_test_xlsx(calc_xlsx)
+    with zipfile.ZipFile(calc_xlsx, "r") as zin:
+        xentries = {info.filename: zin.read(info.filename) for info in zin.infolist()}
+    # Strip fullCalcOnLoad from workbook.xml and inject a stale cached <v>9999</v> on B5
+    wb_s = xentries["xl/workbook.xml"].decode("utf-8").replace('fullCalcOnLoad="1"', 'fullCalcOnLoad="0"')
+    sh_s = xentries["xl/worksheets/sheet1.xml"].decode("utf-8").replace(
+        "<f>SUM(B2:B4)</f></c>", "<f>SUM(B2:B4)</f><v>9999</v></c>"
+    )
+    xentries["xl/workbook.xml"] = wb_s.encode("utf-8")
+    xentries["xl/worksheets/sheet1.xml"] = sh_s.encode("utf-8")
+    with zipfile.ZipFile(calc_xlsx, "w", zipfile.ZIP_DEFLATED) as zout:
+        for k, vdata in xentries.items():
+            zout.writestr(k, vdata)
+    run_json([BIN, "patch", calc_xlsx, "-"], [
+        {"op": "set_cell", "id": "sheet1!B5", "text": "=SUM(B2:B4)"}
+    ])
+    with zipfile.ZipFile(calc_xlsx) as zf:
+        wb_after = zf.read("xl/workbook.xml").decode("utf-8")
+        sh_after = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
+        assert 'fullCalcOnLoad="1"' in wb_after, f"expected fullCalcOnLoad=1, got: {wb_after}"
+        assert "<v>9999</v>" not in sh_after and "<f>SUM(B2:B4)</f></c>" in sh_after
+    print(f"  v0.2.0 OK (PNG+JPEG embedded, PDF {pdf_sz} B, gridSpan+vMerge + XLSX fullCalcOnLoad verified)")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         test_pptx(tmp)
         test_xlsx(tmp)
         test_create_and_mcp(tmp)
+        test_v020_features(tmp)
         bench_v2(tmp)
     print("\nALL V2 TESTS PASSED (PPTX + XLSX + create + MCP + LibreOffice).")
 
