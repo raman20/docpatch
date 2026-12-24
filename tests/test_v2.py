@@ -370,8 +370,8 @@ def test_create_and_mcp(tmp):
     resps = [json.loads(line) for line in out_m.strip().splitlines()]
     tools_payload = json.dumps(resps[1]["result"])
     tools = resps[1]["result"]["tools"]
-    assert len(tools) == 7, f"expected 7 MCP tools, got {len(tools)}"
-    assert len(tools_payload) < 2200, f"MCP tools/list too large: {len(tools_payload)} B"
+    assert len(tools) == 9, f"expected 7 MCP tools, got {len(tools)}"
+    assert len(tools_payload) < 3200, f"MCP tools/list too large: {len(tools_payload)} B"
     assert resps[2]["result"]["isError"] is False
     assert json.loads(resps[3]["result"]["content"][0]["text"])["valid"] is True
     print(f"  create + Tracked Changes + MCP OK (PDFs {pdf_sz1} B / {pdf_sz2} B, MCP schema {len(tools_payload)} B / ~{len(tools_payload)//4} tok)")

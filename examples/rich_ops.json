@@ -1,0 +1,39 @@
+[
+  {
+    "op": "insert_table",
+    "id": "p_1",
+    "rows": [
+      [
+        "Deliverable",
+        "Owner",
+        "Target"
+      ],
+      [
+        "Engine v0.3",
+        "Core",
+        "Q4"
+      ],
+      [
+        "Docs",
+        "DevRel",
+        "Q4"
+      ]
+    ],
+    "header": true
+  },
+  {
+    "op": "insert_list",
+    "id": "end",
+    "items": [
+      "Zero runtime dependencies",
+      "Atomic hash-checked patches",
+      "Live local browser preview"
+    ],
+    "ordered": false
+  },
+  {
+    "op": "add_footnote",
+    "id": "p_1",
+    "text": "Verified with LibreOffice and OOXML schema checks."
+  }
+]

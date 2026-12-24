@@ -1,7 +1,7 @@
 #ifndef DH_H
 #define DH_H
 
-#define DOCPATCH_VERSION "0.2.0"
+#define DOCPATCH_VERSION "0.3.0"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -25,6 +25,7 @@ void  buf_json_str(Buf *b, const char *s, size_t len);
 void  buf_json_cstr(Buf *b, const char *s);
 void  buf_xml_escape(Buf *b, const char *s, size_t len);
 void  buf_xml_unescape(Buf *b, const char *s, size_t len);
+void  buf_base64_encode(Buf *b, const uint8_t *data, size_t len);
 
 /* ---- Hashing & file helpers ---- */
 uint64_t fnv1a_64(const void *data, size_t len);
@@ -35,6 +36,7 @@ char    *dh_strdup(const char *s);
 char    *dh_strndup(const char *s, size_t n);
 int      count_words(const char *s, size_t len);
 void     iso8601_utc_now(char out[40]);
+bool     find_exe_on_path(const char *name, char *out, size_t out_cap);
 
 /* ---- Minimal JSON DOM (for patch ops & MCP JSON-RPC) ---- */
 typedef enum {
@@ -65,7 +67,7 @@ void        json_emit(Buf *b, const JVal *v);
 
 /* ---- Document Model ---- */
 typedef enum {
-    DOC_DOCX = 1, DOC_MD = 2, DOC_HTML = 3, DOC_TXT = 4, DOC_PPTX = 5, DOC_XLSX = 6
+    DOC_DOCX = 1, DOC_MD = 2, DOC_HTML = 3, DOC_TXT = 4, DOC_PPTX = 5, DOC_XLSX = 6, DOC_PDF = 7
 } DocKind;
 
 typedef enum {
@@ -82,7 +84,8 @@ typedef enum {
     BLK_QUOTE,
     BLK_SLIDE,
     BLK_NOTE,
-    BLK_SHEET
+    BLK_SHEET,
+    BLK_PAGE
 } BlockType;
 
 typedef struct {
@@ -213,6 +216,10 @@ int   html_save(Doc *d, char *err, size_t err_cap);
 int   html_apply_op(Doc *d, const JVal *op, const PatchOpts *opts, Buf *diff_out, char *err, size_t err_cap);
 int   html_validate(const char *path, Buf *out);
 
+/* PDF engine (read-only) */
+int   pdf_load(Doc *d, const char *path, char *err, size_t err_cap);
+int   pdf_validate(const char *path, Buf *out);
+
 /* Plain text engine */
 int   txt_load(Doc *d, const char *path, char *err, size_t err_cap);
 int   txt_reindex(Doc *d);
@@ -225,10 +232,14 @@ int   cmd_outline(const char *path, Buf *out);
 int   cmd_read(const char *path, const char **ids, size_t n_ids, bool include_xml, bool section_mode, Buf *out);
 int   cmd_search(const char *path, const char *query, bool use_regex, Buf *out);
 int   cmd_patch(const char *path, const JVal *ops_json, Buf *out);
+int   cmd_patch_ex(const char *path, const JVal *ops_json, bool dry_run, Buf *out);
 int   cmd_diff(const char *path, int version, Buf *out);
 int   cmd_revert(const char *path, int version, Buf *out);
 int   cmd_validate(const char *path, Buf *out);
 int   cmd_create(const char *out_path, const char *md_text, size_t md_len, const char *title, Buf *out);
+int   cmd_create_from_template(const char *out_path, const char *tpl_path, const JVal *vars, Buf *out);
+int   cmd_export(const char *path, const char *to_fmt, const char *out_path, bool json_mode, Buf *out);
+int   cmd_preview(const char *path, const char *fmt, const char *out_path, bool diff_mode, int snapshot_ver, int dpi, bool json_mode, bool serve_mode, int port, bool open_browser, Buf *out);
 
 /* History / snapshots */
 int   history_save_snapshot(const char *path, int op_count, int *out_version, char *err, size_t err_cap);

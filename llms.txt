@@ -1,5 +1,5 @@
 # docpatch
-> Lossless, zero-dependency C11 document editing CLI and local stdio MCP server for .docx, .pptx, .xlsx, .html, .md, and .txt.
+> Lossless, zero-dependency C11 document engine and local stdio MCP server for .docx, .pptx, .xlsx, .pdf (read-only), .html, .md, and .txt.
 
 ## Install (GitHub-Only)
 # 1-line prebuilt binary (Linux/macOS, x86_64/arm64, SHA-256 verified):
@@ -7,15 +7,17 @@ curl -fsSL https://raw.githubusercontent.com/raman20/docpatch/main/install.sh | 
 # Or build from source (~3s, cc + make):
 git clone https://github.com/raman20/docpatch.git && cd docpatch && make
 
-## CLI Commands (stdout is always JSON except --help / --version)
+## CLI Commands
 docpatch outline  <file>
-docpatch read     <file> [--xml] [--section|-s] <id> [id...]
+docpatch read     <file> [--xml] [--section|-s] [--limit N] [id...]
 docpatch search   <file> [--regex|-E] <query>
-docpatch patch    <file> <ops.json | ->
+docpatch patch    <file> <ops.json | -> [--dry-run]
 docpatch diff     <file> [version]
 docpatch revert   <file> [version]
 docpatch validate <file>
-docpatch create   <out.docx> [--from <input.md | ->] [--title "..."]
+docpatch create   <out> [--from <md|template|->] [--from-md <md|->] [--title "..."] [--vars '<json>'] [--vars-file <path.json>]
+docpatch export   <file> --to <md|html|txt|pdf> [-o <out>] [--json]
+docpatch preview  <file> [-o <out>] [--format html|png] [--diff] [--snapshot <N>] [--dpi 150] [--serve [--port <N>] [--open]] [--json]
 docpatch mcp
 docpatch --version | -V
 docpatch --help    | -h
@@ -27,13 +29,16 @@ docpatch --help    | -h
 
 ## Patch JSON Schema
 Either a JSON array of ops: [ { ... }, ... ]
-Or a Tracked Changes wrapper (.docx): {"track_changes": true, "author": "Name", "date": "ISO8601Z", "ops": [ ... ]}
+Or a wrapper: {"track_changes": true, "author": "Name", "date": "ISO8601Z", "dry_run": false, "ops": [ ... ]}
 
 Ops (any op accepts optional "expected_hash": "<12-hex>"):
 - {"op":"replace_text","id":"p_10","old":"a","new":"b","replace_all":false}
 - {"op":"replace_block","id":"p_4","text":"new text"}
 - {"op":"replace_section","id":"p_2","text":"new section body"}
 - {"op":"insert_after","id":"p_12","text":"new para","style":"Heading2"}
+- {"op":"insert_table","id":"p_12","rows":[["H1","H2"],["V1","V2"]],"header":true}   # omit id or "end" to append
+- {"op":"insert_list","id":"p_12","items":["First","Second"],"ordered":false}        # wires word/numbering.xml
+- {"op":"add_footnote","id":"p_10","text":"Footnote body","anchor_text":"phrase"}    # wires word/footnotes.xml
 - {"op":"delete","id":"p_13"}
 - {"op":"set_cell","id":"tbl_0_r1_c1","text":"42"}        # XLSX: "sheet1!B2", formulas "=SUM(B2:B4)" auto-set fullCalcOnLoad="1"
 - {"op":"add_row","id":"tbl_0","cells":["A","B","C"]}      # XLSX: "sheet":"sheet1"
@@ -48,8 +53,9 @@ Ops (any op accepts optional "expected_hash": "<12-hex>"):
 - DOCX: p_N, tbl_T_rR_cC (includes col_span/v_merge when merged), tbl_T_rR_cC_pP, hdr_N_pM, ftr_N_pM, fn_N, cmt_N
 - PPTX: sN_pM, sN_tblT_rR_cC, sN_noteM
 - XLSX: sheet1!B3, sheet1!1:5 (read range), sheet1 (add_row/delete_row)
+- PDF:  page:1, page:2, ... (read-only: outline, read, search, validate, export, preview)
 - HTML/MD/TXT: p_N, tbl_T_rR_cC
 
-## Local MCP Config (stdio JSON-RPC 2.0, 7 tools, ~484 tokens)
+## Local MCP Config (stdio JSON-RPC 2.0, 9 tools, 3,049 bytes / ~762 tokens)
 {"mcpServers":{"docpatch":{"command":"docpatch","args":["mcp"]}}}
-Tools: doc_outline, doc_read, doc_search, doc_patch, doc_history, doc_validate, doc_create
+Tools: doc_outline, doc_read, doc_search, doc_patch, doc_history, doc_validate, doc_create, doc_export, doc_preview

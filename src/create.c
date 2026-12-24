@@ -422,3 +422,206 @@ int cmd_create(const char *out_path, const char *md_text, size_t md_len, const c
     buf_printf(out, ",\"blocks\":%d}", n_blocks);
     return 0;
 }
+
+
+/* ---- Template Cloning & Structured {{placeholder}} Fill ---- */
+
+static int count_substr(const char *hay, const char *needle) {
+    size_t nlen = strlen(needle);
+    if (nlen == 0) return 0;
+    int cnt = 0;
+    const char *p = hay;
+    while ((p = strstr(p, needle)) != NULL) {
+        cnt++;
+        p += nlen;
+    }
+    return cnt;
+}
+
+static char *replace_all_cstr(const char *src, const char *needle, const char *repl) {
+    size_t nlen = strlen(needle), rlen = strlen(repl);
+    Buf b; buf_init(&b);
+    const char *p = src;
+    while (*p) {
+        const char *hit = strstr(p, needle);
+        if (!hit) { buf_puts(&b, p); break; }
+        buf_append(&b, p, (size_t)(hit - p));
+        buf_append(&b, repl, rlen);
+        p = hit + nlen;
+    }
+    if (!b.data) buf_puts(&b, "");
+    return b.data;
+}
+
+int cmd_create_from_template(const char *out_path, const char *tpl_path, const JVal *vars, Buf *out) {
+    DocKind tk = detect_doc_kind(tpl_path);
+    if (!is_ooxml_kind(tk)) {
+        buf_puts(out, "{\"ok\":false,\"error\":\"template must be .docx, .pptx, or .xlsx\"}");
+        return 1;
+    }
+
+    size_t tlen = 0;
+    char *tbytes = read_entire_file(tpl_path, &tlen);
+    if (!tbytes) {
+        buf_puts(out, "{\"ok\":false,\"error\":\"failed reading template file\"}");
+        return 1;
+    }
+    if (write_file_atomic(out_path, tbytes, tlen) != 0) {
+        free(tbytes);
+        buf_puts(out, "{\"ok\":false,\"error\":\"failed writing output file\"}");
+        return 1;
+    }
+    free(tbytes);
+
+    Doc d;
+    char err[256] = "";
+    if (doc_load(&d, out_path, err, sizeof(err)) != 0) {
+        buf_puts(out, "{\"ok\":false,\"error\":"); buf_json_cstr(out, err); buf_putc(out, '}');
+        return 1;
+    }
+
+    int total_replaced = 0;
+    Buf keys_json; buf_init(&keys_json);
+    int keys_emitted = 0;
+    PatchOpts popts = { .track_changes = false, .author = NULL, .date = NULL };
+
+    if (vars && vars->type == J_OBJ) {
+        for (size_t vi = 0; vi < vars->len; vi++) {
+            const char *k = vars->keys[vi];
+            const JVal *v = &vars->items[vi];
+            Buf val_buf; buf_init(&val_buf);
+            if (v->type == J_STR) buf_append(&val_buf, v->sval, v->slen);
+            else if (v->type == J_NUM) buf_printf(&val_buf, "%.15g", v->nval);
+            else if (v->type == J_BOOL) buf_puts(&val_buf, v->bval ? "true" : "false");
+            else buf_puts(&val_buf, "");
+
+            Buf needle; buf_init(&needle);
+            buf_printf(&needle, "{{%s}}", k);
+
+            /* Snapshot matching block IDs before applying ops (since reindex invalidates pointers) */
+            char **ids = NULL;
+            size_t n_ids = 0, cap_ids = 0;
+            for (size_t bi = 0; bi < d.n_blocks; bi++) {
+                Block *b = &d.blocks[bi];
+                if (b->type == BLK_TABLE || b->type == BLK_SLIDE || b->type == BLK_SHEET) continue;
+                if (b->text && strstr(b->text, needle.data)) {
+                    if (n_ids == cap_ids) {
+                        cap_ids = cap_ids ? cap_ids * 2 : 16;
+                        ids = realloc(ids, cap_ids * sizeof(char *));
+                    }
+                    ids[n_ids++] = dh_strdup(b->id);
+                }
+            }
+
+            int key_hits = 0;
+            for (size_t ii = 0; ii < n_ids; ii++) {
+                Block *b = doc_find_block(&d, ids[ii]);
+                if (!b || !b->text) { free(ids[ii]); continue; }
+                int occ = count_substr(b->text, needle.data);
+                if (occ <= 0) { free(ids[ii]); continue; }
+
+                Buf op_json; buf_init(&op_json);
+                if (d.kind == DOC_XLSX) {
+                    char *nt = replace_all_cstr(b->text, needle.data, val_buf.data ? val_buf.data : "");
+                    buf_puts(&op_json, "{\"op\":\"set_cell\",\"id\":");
+                    buf_json_cstr(&op_json, b->id);
+                    buf_puts(&op_json, ",\"text\":");
+                    buf_json_cstr(&op_json, nt);
+                    buf_putc(&op_json, '}');
+                    free(nt);
+                } else {
+                    buf_puts(&op_json, "{\"op\":\"replace_text\",\"id\":");
+                    buf_json_cstr(&op_json, b->id);
+                    buf_puts(&op_json, ",\"old\":");
+                    buf_json_cstr(&op_json, needle.data);
+                    buf_puts(&op_json, ",\"new\":");
+                    buf_json_cstr(&op_json, val_buf.data ? val_buf.data : "");
+                    buf_puts(&op_json, ",\"replace_all\":true}");
+                }
+
+                char jerr[128] = "";
+                JVal *op = json_parse(op_json.data, op_json.len, jerr, sizeof(jerr));
+                buf_free(&op_json);
+                if (op) {
+                    Buf diff_tmp; buf_init(&diff_tmp);
+                    int rc = -1;
+                    if (d.kind == DOC_DOCX) rc = docx_apply_op(&d, op, &popts, &diff_tmp, err, sizeof(err));
+                    else if (d.kind == DOC_PPTX) rc = pptx_apply_op(&d, op, &popts, &diff_tmp, err, sizeof(err));
+                    else if (d.kind == DOC_XLSX) rc = xlsx_apply_op(&d, op, &popts, &diff_tmp, err, sizeof(err));
+                    buf_free(&diff_tmp);
+                    json_free(op);
+                    if (rc == 0) key_hits += occ;
+                }
+                free(ids[ii]);
+            }
+            free(ids);
+
+            total_replaced += key_hits;
+            if (keys_emitted++) buf_putc(&keys_json, ',');
+            buf_json_cstr(&keys_json, k);
+            buf_printf(&keys_json, ":%d", key_hits);
+
+            buf_free(&needle);
+            buf_free(&val_buf);
+        }
+    }
+
+    if (doc_save(&d, err, sizeof(err)) != 0) {
+        buf_free(&keys_json);
+        doc_free(&d);
+        buf_puts(out, "{\"ok\":false,\"error\":"); buf_json_cstr(out, err); buf_putc(out, '}');
+        return 1;
+    }
+
+    /* Scan for any unfilled {{...}} placeholders */
+    char **unfilled = NULL;
+    size_t n_unfilled = 0, cap_unfilled = 0;
+    for (size_t bi = 0; bi < d.n_blocks; bi++) {
+        Block *b = &d.blocks[bi];
+        if (b->type == BLK_TABLE || b->type == BLK_SLIDE || b->type == BLK_SHEET || !b->text) continue;
+        const char *p = b->text;
+        while ((p = strstr(p, "{{")) != NULL) {
+            const char *close = strstr(p + 2, "}}");
+            if (!close) break;
+            size_t plen = (size_t)(close - (p + 2));
+            bool ok_name = (plen >= 1 && plen <= 64);
+            for (size_t k = 0; k < plen && ok_name; k++) {
+                char c = p[2 + k];
+                if (c == '{' || c == '}' || c == '\n' || c == '\r') ok_name = false;
+            }
+            if (ok_name) {
+                char ph[80];
+                memcpy(ph, p + 2, plen);
+                ph[plen] = '\0';
+                bool dup = false;
+                for (size_t u = 0; u < n_unfilled; u++) {
+                    if (strcmp(unfilled[u], ph) == 0) { dup = true; break; }
+                }
+                if (!dup) {
+                    if (n_unfilled == cap_unfilled) {
+                        cap_unfilled = cap_unfilled ? cap_unfilled * 2 : 16;
+                        unfilled = realloc(unfilled, cap_unfilled * sizeof(char *));
+                    }
+                    unfilled[n_unfilled++] = dh_strdup(ph);
+                }
+            }
+            p = close + 2;
+        }
+    }
+
+    buf_puts(out, "{\"ok\":true,\"path\":"); buf_json_cstr(out, out_path);
+    buf_puts(out, ",\"template\":"); buf_json_cstr(out, tpl_path);
+    buf_printf(out, ",\"replaced\":%d,\"keys\":{%s},\"unfilled\":[",
+               total_replaced, keys_json.data ? keys_json.data : "");
+    for (size_t u = 0; u < n_unfilled; u++) {
+        if (u) buf_putc(out, ',');
+        buf_json_cstr(out, unfilled[u]);
+        free(unfilled[u]);
+    }
+    buf_puts(out, "]}");
+
+    free(unfilled);
+    buf_free(&keys_json);
+    doc_free(&d);
+    return 0;
+}

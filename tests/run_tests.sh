@@ -193,10 +193,10 @@ assert len(lines) == 8, f"expected 8 JSON-RPC responses (notification has none),
 resps = [json.loads(l) for l in lines]
 assert resps[0]["id"] == 1 and resps[0]["result"]["serverInfo"]["name"] == "docpatch"
 tools = resps[1]["result"]["tools"]
-assert len(tools) == 7
+assert len(tools) == 9
 tools_bytes = len(json.dumps(resps[1]["result"]))
-print(f"  MCP tools/list payload: {tools_bytes} bytes (~{tools_bytes//4} tokens), 7 tools")
-assert tools_bytes < 2500
+print(f"  MCP tools/list payload: {tools_bytes} bytes (~{tools_bytes//4} tokens), 9 tools")
+assert tools_bytes < 3200
 for r in resps[2:]:
     assert r["result"]["isError"] is False, f"tool error: {r}"
 patch_res = json.loads(resps[5]["result"]["content"][0]["text"])
@@ -209,13 +209,13 @@ echo "[10/10] CLI --version, --help, and deterministic exit codes (0, 1, 2)..."
 VER_OUT="$($BIN --version)"
 python3 - "$VER_OUT" <<'PY'
 import sys
-assert sys.argv[1].startswith("docpatch 0.2."), f"unexpected version: {sys.argv[1]}"
+assert sys.argv[1].startswith("docpatch 0.3."), f"unexpected version: {sys.argv[1]}"
 PY
 HELP_OUT="$($BIN --help)"
 python3 - "$HELP_OUT" <<'PY'
 import sys
 h = sys.argv[1]
-for tok in ("outline", "patch", "validate", "create", "mcp", "Exit codes", "replace_text", "track_changes"):
+for tok in ("outline", "patch", "validate", "create", "export", "preview", "mcp", "Exit codes", "replace_text", "track_changes"):
     assert tok in h, f"missing {tok} in --help"
 PY
 set +e

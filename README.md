@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/raman20/docpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/raman20/docpatch/actions/workflows/ci.yml)
 
-**Lossless, zero-dependency C11 OOXML (`.docx`, `.pptx`, `.xlsx`) and `.html` / `.md` / `.txt` editing engine for AI agents and humans.**
+**Lossless, zero-dependency C11 document engine for `.docx`, `.pptx`, `.xlsx`, `.pdf` (read-only), `.html`, `.md`, and `.txt`.**
 
-`docpatch` is `ripgrep` + `apply_patch` for real office documents. One ~236 KB native binary—linking only `libc`—reads, searches, patches, redlines, embeds images, diffs, reverts, validates, and creates documents locally in ~1 ms without flattening formatting or touching unrelated XML/ZIP entries.
+`docpatch` is `ripgrep` + `apply_patch` for real office documents. One ~319 KB stripped native binary—linking only `libc`—reads, searches, patches, redlines, inserts tables/lists/footnotes/images, clones templates, exports Markdown/HTML/text, renders live-reloading browser previews, diffs, reverts, and validates documents locally in <1 ms without flattening formatting or touching unrelated XML/ZIP entries.
 
 ---
 
@@ -21,7 +21,8 @@ curl -fsSL https://raw.githubusercontent.com/raman20/docpatch/main/install.sh | 
 Customize destination or version:
 
 ```bash
-DOCPATCH_INSTALL_DIR=/usr/local/bin DOCPATCH_VERSION=v0.2.0   curl -fsSL https://raw.githubusercontent.com/raman20/docpatch/main/install.sh | sh
+INSTALL_DIR=/usr/local/bin DOCPATCH_VERSION=v0.3.0 \
+  curl -fsSL https://raw.githubusercontent.com/raman20/docpatch/main/install.sh | sh
 ```
 
 ### Direct Single-Binary Download
@@ -41,13 +42,14 @@ cd docpatch && make
 # Optional: make install PREFIX=$HOME/.local
 ```
 
-Try it immediately with the bundled examples:
+Try it immediately:
 
 ```bash
 docpatch create /tmp/demo.docx --from examples/sample.md
 docpatch outline /tmp/demo.docx
-docpatch patch /tmp/demo.docx examples/table_ops.json
-docpatch patch /tmp/demo.docx examples/redline.json
+docpatch patch /tmp/demo.docx examples/rich_ops.json
+docpatch export /tmp/demo.docx --to md
+docpatch preview /tmp/demo.docx --serve --open
 docpatch validate /tmp/demo.docx
 ```
 
@@ -55,14 +57,14 @@ docpatch validate /tmp/demo.docx
 
 ## Agent-First Design
 
-`docpatch` is built from the ground up for coding agents (Claude Code, Cursor, Codex, OpenClaw, and custom LLM pipelines):
+`docpatch` is built for coding agents and local automation pipelines:
 
 - **Machine-readable specs in-repo:**
   - [`SKILL.md`](SKILL.md) — drop-in agent skill for CLI workflows
   - [`llms.txt`](llms.txt) — ultra-compact one-shot reference for LLM context
   - [`AGENTS.md`](AGENTS.md) — contributor & coding-agent guide
-- **CLI mode (zero MCP overhead):** Every command outputs clean JSON on stdout with deterministic exit codes (`0` success, `1` usage/I/O/runtime error, `2` `expected_hash` conflict or validation failure).
-- **Local stdio MCP mode (~484 tokens total):** 3-line config exposes 7 tools (`doc_outline`, `doc_read`, `doc_search`, `doc_patch`, `doc_history`, `doc_validate`, `doc_create`) in **1,938 bytes** of schema:
+- **CLI mode (zero MCP overhead):** Deterministic JSON output with exit codes (`0` success, `1` usage/I/O/runtime error, `2` `expected_hash` conflict or validation failure), plus `--dry-run` on `patch`.
+- **Local stdio MCP mode (~762 tokens total):** 3-line config exposes 9 tools (`doc_outline`, `doc_read`, `doc_search`, `doc_patch`, `doc_history`, `doc_validate`, `doc_create`, `doc_export`, `doc_preview`) in **3,049 bytes** of schema:
 
 ```json
 {
@@ -79,63 +81,63 @@ docpatch validate /tmp/demo.docx
 
 ---
 
-## Native Word & Google Docs Tracked Changes + Images
+## Key Capabilities
 
-Pass `"track_changes": true` and `"author"` to emit real OOXML revision markup (`<w:del>` / `<w:ins>` / `<w:delText>`) and anchored comments (`word/comments.xml`), or embed PNG/JPEG images with automatic aspect-ratio EMU sizing:
+### 1. Rich `.docx` Editing, Redlines, Tables, Lists, Footnotes & Images
+- **Native Tracked Changes:** `"track_changes": true` emits real OOXML `<w:ins>` / `<w:del>` revisions (visible in Microsoft Word Review pane, Google Docs Suggesting mode, and LibreOffice Writer).
+- **Rich block insertion:** `insert_table` (styled bordered tables with header shading), `insert_list` (ordered/unordered lists wiring `word/numbering.xml` cleanly), `add_footnote` (anchored or end-of-paragraph wiring `word/footnotes.xml`), and `insert_image` (PNG/JPEG with aspect-ratio EMU sizing).
 
+### 2. Built-In Format Export (`docpatch export`)
 ```bash
-docpatch patch contract.docx - <<'EOF'
-{
-  "track_changes": true,
-  "author": "Legal Review",
-  "ops": [
-    {"op": "replace_text", "id": "p_6", "old": "sixty (60)", "new": "thirty (30)"},
-    {"op": "add_comment", "id": "p_6", "anchor_text": "thirty (30)", "text": "Confirmed with counsel."},
-    {"op": "insert_image", "after_id": "p_6", "path": "./diagram.png", "width_inches": 4.5, "alt": "Architecture diagram"}
-  ]
-}
-EOF
+docpatch export report.docx --to md -o report.md      # built-in, zero deps
+docpatch export workbook.xlsx --to html -o sheet.html # built-in, zero deps
+docpatch export paper.pdf --to txt                    # built-in, zero deps
+docpatch export report.docx --to pdf -o report.pdf    # invokes LibreOffice (soffice) if on PATH
 ```
 
-- **Microsoft Word:** Renders as native redlines in the **Review** pane with one-click Accept / Reject.
-- **Google Docs:** Automatically imports as **Suggesting-mode** edits with margin suggestion cards.
-- **LibreOffice Writer:** Renders natively under **Edit → Track Changes → Manage**.
-- Agents can inspect existing redlines in `outline`/`read` and resolve them with `accept_changes` / `reject_changes`.
+### 3. Zero-Dep Read-Only PDF Engine (`.pdf`)
+Pure C11 PDF reader using vendored `miniz`—supports classic `xref` tables, compressed `/XRef` streams (including PNG predictors), `/ObjStm` object streams, `/FlateDecode`, and `/ToUnicode` CMaps:
+```bash
+docpatch outline spec.pdf
+docpatch read spec.pdf page:1 page:2
+docpatch search spec.pdf "architecture"
+docpatch validate spec.pdf
+```
+
+### 4. Lossless Template Cloning (`create --from`)
+Clone any `.docx`, `.pptx`, or `.xlsx` template and fill `{{placeholder}}` tags across split XML runs, headers, tables, slide notes, and worksheet cells—reporting exact counts and any `unfilled` variables:
+```bash
+docpatch create proposal.docx --from templates/msa.docx \
+  --vars '{"client_name":"Acme Corp","effective_date":"2026-12-24"}'
+```
+
+### 5. Document Preview & Live Local Browser Reload (`docpatch preview`)
+- **Self-contained HTML preview (zero deps):** Paper-card rendering with inline base64 images, green/red Word Tracked Changes, comments panel, footnotes, 16:9 slide cards, spreadsheet tab switcher, and `--diff` against any `.docpatch/` snapshot.
+- **Live browser auto-reload (`--serve`):** Binds `127.0.0.1` only and polls file `mtime` every 500 ms so edits appear live in your browser:
+  ```bash
+  docpatch preview contract.docx --serve --open --diff
+  ```
+- **Pixel-exact PNG pages (`--format png`):** Renders `page-1.png`, `page-2.png`, ... via `soffice` + `pdftoppm` when available on `PATH`.
 
 ---
 
 ## Supported Formats
 
-| Format | Outline / Read / Search | Lossless Patch Ops | Special Capabilities |
-| --- | --- | --- | --- |
-| **`.docx`** | Headings, paragraphs, tables (with `col_span`/`v_merge`), headers, footers, footnotes, comments, redlines | `replace_text` (`replace_all`), `replace_block`, `replace_section`, `insert_after`, `delete`, `set_cell`, `add_row`, `delete_row`, `edit_part`, `add_comment`, `insert_image`, `accept_changes`, `reject_changes` | Cross-run patching across split `<w:r>`/`<w:proofErr/>`/hyperlinks/bookmarks; native Tracked Changes; sub-range comment anchoring; PNG/JPEG embedding |
-| **`.pptx`** | Slides in presentation order, text boxes, tables, speaker notes | `replace_text` (`replace_all`), `replace_block`, `set_cell`, `edit_part` | Cross-`<a:r>` run patching; untouched slides/themes/media stay byte-identical |
-| **`.xlsx`** | Sheet list, dimensions, headers, cell/range reads (`sheet1!B3`, `sheet1!1:5`), formula-aware search | `set_cell` (values & `=FORMULA`), `add_row`, `delete_row` | Preserves cell styles `s="..."`; strips stale cached `<v>` and sets `fullCalcOnLoad="1"` for automatic Excel/LibreOffice recalculation |
-| **`.html`** | Headings, paragraphs, tables | `replace_text`, `replace_block`, `replace_section`, `insert_after`, `delete`, `set_cell`, `add_row`, `delete_row` | Byte-range tag splicing; preserves all classes, attributes, and inline styles |
-| **`.md`** | Headings, paragraphs, fenced code, GFM tables | Same unified patch ops | Preserves surrounding Markdown formatting |
-| **`.txt`** | Headings, paragraphs | Same unified patch ops | Plain-text block & section editing |
-| **`create`** | — | `docpatch create out.docx --from draft.md [--title "..."]` | Zero-dependency Markdown → styled OOXML `.docx` generator |
-
----
-
-## Scope & Limitations
-
-`docpatch` is intentionally small, surgical, and zero-dependency:
-
-- **Not a layout/rendering engine:** Does not compute page breaks, line wrapping, or export PDFs (use LibreOffice/Word for rendering).
-- **Not a formula evaluator:** `.xlsx` formula edits write clean `<f>` expressions, clear stale cached `<v>` values, and set `fullCalcOnLoad="1"` so Excel/LibreOffice compute fresh values on open.
-- **No legacy binary formats or PDF editing:** Targets modern OOXML (`.docx`, `.pptx`, `.xlsx`) and text/markup (`.html`, `.md`, `.txt`)—not legacy `.doc`/`.xls`/`.ppt` or binary PDFs.
-- **Image embedding:** `insert_image` supports inline PNG and JPEG images in `.docx` (floating text-wrapped anchors and SVG are not yet supported).
+| Format | Read / Outline / Search / Export / Preview | Lossless Patch & Template Ops |
+| --- | --- | --- |
+| **`.docx`** | Headings, paragraphs, tables (`col_span`/`v_merge`), headers, footers, footnotes, comments, redlines | `replace_text` (`replace_all`), `replace_block`, `replace_section`, `insert_after`, `insert_table`, `insert_list`, `insert_image`, `add_footnote`, `add_comment`, `delete`, `set_cell`, `add_row`, `delete_row`, `edit_part`, `accept_changes`, `reject_changes`, `create --from` |
+| **`.pptx`** | Slides in presentation order, text boxes, tables, speaker notes | `replace_text`, `replace_block`, `set_cell`, `edit_part`, `create --from` |
+| **`.xlsx`** | Sheets, dimensions, headers, cell/range reads (`sheet1!B3`, `sheet1!1:5`), formulas | `set_cell` (values & `=FORMULA` with `fullCalcOnLoad="1"`), `add_row`, `delete_row`, `create --from` |
+| **`.pdf`** | Pages (`page:1`, ...), `outline`, `read`, `search`, `validate`, `export`, `preview` | Read-only (returns explicit read-only error on `patch`) |
+| **`.html` / `.md` / `.txt`** | Headings, paragraphs, tables, code, quotes | Unified byte-range patch ops |
 
 ---
 
 ## Architecture & Zero-Dependency Proof
 
-Instead of parsing a document into an intermediate HTML/DOM representation and re-serializing the whole file, `docpatch` indexes each block's exact byte range inside its native file or OOXML ZIP entry and splices only the bytes that changed.
-
 - **Dependencies:** `libc.so.6` only (vendored MIT [`miniz`](vendor/LICENSE-miniz) for deflate/ZIP)
-- **Binary size:** **236 KB** stripped (**255 KB** unstripped)
-- **Codebase:** **6,805 LOC** across 12 C11 files (`src/*.c`, `src/*.h`)
+- **Binary size:** **319 KB** stripped (**342 KB** unstripped)
+- **Codebase:** **10,931 LOC** across 15 C11 files (`src/*.c`, `src/*.h`)
 
 ```
 $ ldd ./docpatch
@@ -146,29 +148,28 @@ $ ldd ./docpatch
 
 ---
 
-## Reproducible Benchmarks & Verification
-
-Run locally on any machine after `make`:
+## Benchmarks & Verification
 
 ```bash
-make bench      # median of 10 cold CLI runs + untouched ZIP fidelity + MCP schema size
-make test       # 18 core/CLI/MCP groups + 9 nasty-DOCX/HTML/TXT stress suites + PPTX/XLSX/create/v0.2
+make test       # core + CLI + MCP + nasty-DOCX stress + PPTX/XLSX/create + v0.3 suite
 make test-asan  # full suite under AddressSanitizer + UndefinedBehaviorSanitizer (0 errors, 0 leaks)
+make bench      # reproducible local latency & fidelity benchmark
 ```
 
 Measured locally (Linux x86_64, GCC 14.2, median of 10 cold CLI runs):
 
-| Operation | Median Latency | Output Payload |
-| --- | ---: | ---: |
-| DOCX `outline` | **0.85 ms** | 1,038 B (~259 tok) |
-| DOCX single `replace_text` | **1.19 ms** | 317 B (~79 tok) |
-| DOCX 5-op redline batch | **1.71 ms** | 1,160 B (~290 tok) |
-| DOCX `revert` snapshot | **0.72 ms** | — |
-| DOCX 41-section large patch | **1.53 ms** | 321 B (~80 tok) |
-| `create` (`.md` → `.docx`) | **0.87 ms** | — |
-| PPTX `outline` / `patch` | **1.68 ms** / **2.24 ms** | 45/49 ZIP entries byte-identical |
-| XLSX `outline` / `patch` | **0.77 ms** / **1.14 ms** | 9/10 ZIP entries byte-identical |
-| MCP `tools/list` (7 tools) | — | **1,938 B (~484 tokens)** |
+| Operation | Median Latency |
+| --- | ---: |
+| DOCX `outline` | **0.60 ms** |
+| DOCX `read` | **0.48 ms** |
+| DOCX `patch` (`insert_table`) | **0.57 ms** |
+| DOCX `export` (`--to md`) | **0.46 ms** |
+| DOCX `preview` (HTML) | **0.52 ms** |
+| Template fill (`create --from`) | **0.79 ms** |
+| PDF `read` (LibreOffice PDF + CMap) | **0.49 ms** |
+| PPTX `outline` / `patch` | **1.71 ms** / **2.32 ms** |
+| XLSX `outline` / `patch` | **0.81 ms** / **1.09 ms** |
+| MCP `tools/list` (9 tools) | **3,049 B (~762 tokens)** |
 
 ---
 

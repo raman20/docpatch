@@ -6,7 +6,7 @@ ASAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -g -O1 -std=c
 VFLAGS     := -O2 -std=c11 -Wno-unused-function -Wno-unused-parameter
 LDFLAGS    :=
 
-SRCS       := src/main.c src/util.c src/docx.c src/pptx.c src/xlsx.c src/create.c src/md.c src/html.c src/txt.c src/history.c src/mcp.c
+SRCS       := src/main.c src/util.c src/docx.c src/pptx.c src/xlsx.c src/pdf.c src/create.c src/export.c src/preview.c src/md.c src/html.c src/txt.c src/history.c src/mcp.c
 OBJS       := $(SRCS:.c=.o)
 VOBJ       := vendor/miniz.o
 BIN        := docpatch
@@ -44,11 +44,13 @@ test: $(BIN)
 	DOCPATCH_BIN=./$(BIN) bash tests/run_tests.sh
 	DOCPATCH_BIN=./$(BIN) python3 tests/stress_docx.py
 	DOCPATCH_BIN=./$(BIN) python3 tests/test_v2.py
+	DOCPATCH_BIN=./$(BIN) python3 tests/test_v3.py
 
 test-asan: $(ASAN_BIN)
 	DOCPATCH_BIN=./$(ASAN_BIN) bash tests/run_tests.sh
 	DOCPATCH_BIN=./$(ASAN_BIN) python3 tests/stress_docx.py
 	DOCPATCH_BIN=./$(ASAN_BIN) python3 tests/test_v2.py
+	DOCPATCH_BIN=./$(ASAN_BIN) python3 tests/test_v3.py
 
 bench: $(BIN)
 	python3 bench/run_bench.py

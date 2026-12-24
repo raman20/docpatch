@@ -1660,6 +1660,418 @@ static int op_insert_image(Doc *d, Block *blk, const char *img_path,
     return img_num;
 }
 
+
+/* ---- Rich Block Insertion: insert_table, insert_list, add_footnote ---- */
+
+static size_t docx_body_end_insert_pos(const char *s, size_t len) {
+    /* Insert before final <w:sectPr inside <w:body>, else before </w:body> */
+    const char *body_close = strstr(s, "</w:body>");
+    if (!body_close) return len;
+    size_t bc_off = (size_t)(body_close - s);
+    /* Scan backwards from </w:body> for a direct child <w:sectPr */
+    const char *p = s;
+    const char *last_sect = NULL;
+    while ((p = strstr(p, "<w:sectPr")) != NULL && (size_t)(p - s) < bc_off) {
+        char next = p[9];
+        if (next == '>' || next == ' ' || next == '/' || next == '\t' || next == '\n') {
+            last_sect = p;
+        }
+        p += 9;
+    }
+    if (last_sect) {
+        /* Make sure last_sect is not inside a <w:pPr> */
+        size_t loff = (size_t)(last_sect - s);
+        size_t se = xml_find_elem_end(s, bc_off, loff, "w:sectPr");
+        /* Only treat as body sectPr if nothing but whitespace lies between se and </w:body> */
+        bool only_ws = true;
+        for (size_t k = se; k < bc_off; k++) {
+            if (!isspace((unsigned char)s[k])) { only_ws = false; break; }
+        }
+        if (only_ws) return loff;
+    }
+    return bc_off;
+}
+
+static void jval_to_cell_str(const JVal *v, Buf *out) {
+    if (!v || v->type == J_NULL) return;
+    if (v->type == J_STR) buf_append(out, v->sval, v->slen);
+    else if (v->type == J_NUM) buf_printf(out, "%.15g", v->nval);
+    else if (v->type == J_BOOL) buf_puts(out, v->bval ? "true" : "false");
+}
+
+static int op_insert_table(Doc *d, size_t insert_at, const JVal *rows, bool has_header,
+                           char *err, size_t err_cap) {
+    if (!rows || rows->type != J_ARR || rows->len == 0) {
+        snprintf(err, err_cap, "insert_table requires non-empty 'rows' array");
+        return -1;
+    }
+    size_t n_cols = 0;
+    for (size_t r = 0; r < rows->len; r++) {
+        if (rows->items[r].type != J_ARR) {
+            snprintf(err, err_cap, "insert_table row %zu must be an array", r);
+            return -1;
+        }
+        if (rows->items[r].len > n_cols) n_cols = rows->items[r].len;
+    }
+    if (n_cols == 0) {
+        snprintf(err, err_cap, "insert_table rows must contain at least one column");
+        return -1;
+    }
+
+    ZipEntry *doc_xml = ooxml_find_entry(d, "word/document.xml");
+    if (!doc_xml || !doc_xml->data || insert_at > doc_xml->size) {
+        snprintf(err, err_cap, "missing word/document.xml");
+        return -1;
+    }
+
+    int col_w = (int)(9360 / n_cols);
+    if (col_w < 360) col_w = 360;
+
+    Buf tbl; buf_init(&tbl);
+    buf_puts(&tbl,
+        "<w:tbl><w:tblPr>"
+        "<w:tblW w:w=\"9360\" w:type=\"dxa\"/>"
+        "<w:tblBorders>"
+        "<w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/>"
+        "<w:left w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/>"
+        "<w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/>"
+        "<w:right w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/>"
+        "<w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/>"
+        "<w:insideV w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"BFBFBF\"/>"
+        "</w:tblBorders>"
+        "<w:tblCellMar>"
+        "<w:top w:w=\"80\" w:type=\"dxa\"/><w:left w:w=\"120\" w:type=\"dxa\"/>"
+        "<w:bottom w:w=\"80\" w:type=\"dxa\"/><w:right w:w=\"120\" w:type=\"dxa\"/>"
+        "</w:tblCellMar></w:tblPr><w:tblGrid>");
+    for (size_t c = 0; c < n_cols; c++) {
+        buf_printf(&tbl, "<w:gridCol w:w=\"%d\"/>", col_w);
+    }
+    buf_puts(&tbl, "</w:tblGrid>");
+
+    for (size_t r = 0; r < rows->len; r++) {
+        const JVal *row = &rows->items[r];
+        bool is_hdr = (r == 0 && has_header);
+        buf_puts(&tbl, "<w:tr>");
+        if (is_hdr) buf_puts(&tbl, "<w:trPr><w:tblHeader/></w:trPr>");
+        for (size_t c = 0; c < n_cols; c++) {
+            buf_printf(&tbl, "<w:tc><w:tcPr><w:tcW w:w=\"%d\" w:type=\"dxa\"/>", col_w);
+            if (is_hdr) buf_puts(&tbl, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"E8EEF5\"/>");
+            buf_puts(&tbl, "</w:tcPr><w:p><w:r>");
+            if (is_hdr) buf_puts(&tbl, "<w:rPr><w:b/></w:rPr>");
+            buf_puts(&tbl, "<w:t xml:space=\"preserve\">");
+            if (c < row->len) {
+                Buf cs; buf_init(&cs);
+                jval_to_cell_str(&row->items[c], &cs);
+                if (cs.len > 0) buf_xml_escape(&tbl, cs.data, cs.len);
+                buf_free(&cs);
+            }
+            buf_puts(&tbl, "</w:t></w:r></w:p></w:tc>");
+        }
+        buf_puts(&tbl, "</w:tr>");
+    }
+    buf_puts(&tbl, "</w:tbl>");
+
+    ooxml_splice_entry(doc_xml, insert_at, insert_at, tbl.data, tbl.len);
+    buf_free(&tbl);
+    return 0;
+}
+
+static int op_insert_list(Doc *d, size_t insert_at, const JVal *items, bool ordered,
+                          char *err, size_t err_cap) {
+    if (!items || items->type != J_ARR || items->len == 0) {
+        snprintf(err, err_cap, "insert_list requires non-empty 'items' array");
+        return -1;
+    }
+
+    int num_id = 1;
+    int abs_id = 0;
+    ZipEntry *num_xml = ooxml_find_entry(d, "word/numbering.xml");
+    if (num_xml && num_xml->data) {
+        int max_abs = -1, max_num = 0;
+        const char *p = (const char *)num_xml->data;
+        while ((p = strstr(p, "w:abstractNumId=\"")) != NULL) {
+            int v = atoi(p + 17);
+            if (v > max_abs) max_abs = v;
+            p += 17;
+        }
+        p = (const char *)num_xml->data;
+        while ((p = strstr(p, "w:numId=\"")) != NULL) {
+            int v = atoi(p + 9);
+            if (v > max_num) max_num = v;
+            p += 9;
+        }
+        abs_id = max_abs + 1;
+        num_id = max_num + 1;
+
+        Buf abs_el; buf_init(&abs_el);
+        if (ordered) {
+            buf_printf(&abs_el,
+                "<w:abstractNum w:abstractNumId=\"%d\">"
+                "<w:multiLevelType w:val=\"hybridMultilevel\"/>"
+                "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/>"
+                "<w:lvlText w:val=\"%%1.\"/><w:lvlJc w:val=\"left\"/>"
+                "<w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl>"
+                "</w:abstractNum>", abs_id);
+        } else {
+            buf_printf(&abs_el,
+                "<w:abstractNum w:abstractNumId=\"%d\">"
+                "<w:multiLevelType w:val=\"hybridMultilevel\"/>"
+                "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>"
+                "<w:lvlText w:val=\"\xE2\x80\xA2\"/><w:lvlJc w:val=\"left\"/>"
+                "<w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl>"
+                "</w:abstractNum>", abs_id);
+        }
+        Buf num_el; buf_init(&num_el);
+        buf_printf(&num_el,
+            "<w:num w:numId=\"%d\"><w:abstractNumId w:val=\"%d\"/></w:num>",
+            num_id, abs_id);
+
+        const char *first_num = strstr((const char *)num_xml->data, "<w:num ");
+        const char *close_tag = strstr((const char *)num_xml->data, "</w:numbering>");
+        if (!close_tag) {
+            buf_free(&abs_el); buf_free(&num_el);
+            snprintf(err, err_cap, "malformed word/numbering.xml");
+            return -1;
+        }
+        /* Insert <w:num> before </w:numbering> first (higher offset), then <w:abstractNum> before first <w:num */
+        size_t close_off = (size_t)(close_tag - (const char *)num_xml->data);
+        size_t abs_off = first_num ? (size_t)(first_num - (const char *)num_xml->data) : close_off;
+        ooxml_splice_entry(num_xml, close_off, close_off, num_el.data, num_el.len);
+        ooxml_splice_entry(num_xml, abs_off, abs_off, abs_el.data, abs_el.len);
+        buf_free(&abs_el);
+        buf_free(&num_el);
+    } else {
+        Buf full; buf_init(&full);
+        buf_puts(&full,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+            "<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">");
+        if (ordered) {
+            buf_puts(&full,
+                "<w:abstractNum w:abstractNumId=\"0\">"
+                "<w:multiLevelType w:val=\"hybridMultilevel\"/>"
+                "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/>"
+                "<w:lvlText w:val=\"%1.\"/><w:lvlJc w:val=\"left\"/>"
+                "<w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl>"
+                "</w:abstractNum>");
+        } else {
+            buf_puts(&full,
+                "<w:abstractNum w:abstractNumId=\"0\">"
+                "<w:multiLevelType w:val=\"hybridMultilevel\"/>"
+                "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>"
+                "<w:lvlText w:val=\"\xE2\x80\xA2\"/><w:lvlJc w:val=\"left\"/>"
+                "<w:pPr><w:ind w:left=\"720\" w:hanging=\"360\"/></w:pPr></w:lvl>"
+                "</w:abstractNum>");
+        }
+        buf_puts(&full,
+            "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>"
+            "</w:numbering>");
+        ooxml_add_entry(d, "word/numbering.xml", full.data, full.len);
+        buf_free(&full);
+    }
+
+    /* Wire [Content_Types].xml & word/_rels/document.xml.rels if missing */
+    ZipEntry *ct = ooxml_find_entry(d, "[Content_Types].xml");
+    if (ct && !strstr((const char *)ct->data, "/word/numbering.xml")) {
+        const char *close = strstr((const char *)ct->data, "</Types>");
+        if (close) {
+            size_t off = (size_t)(close - (const char *)ct->data);
+            const char *ov = "<Override PartName=\"/word/numbering.xml\" "
+                             "ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>";
+            ooxml_splice_entry(ct, off, off, ov, strlen(ov));
+        }
+    }
+    ZipEntry *rels = ooxml_find_entry(d, "word/_rels/document.xml.rels");
+    if (rels && !strstr((const char *)rels->data, "relationships/numbering")) {
+        int max_rid = 0;
+        const char *p = (const char *)rels->data;
+        while ((p = strstr(p, "Id=\"rId")) != NULL) {
+            int num = atoi(p + 7);
+            if (num > max_rid) max_rid = num;
+            p += 7;
+        }
+        const char *close = strstr((const char *)rels->data, "</Relationships>");
+        if (close) {
+            size_t off = (size_t)(close - (const char *)rels->data);
+            Buf rel; buf_init(&rel);
+            buf_printf(&rel,
+                "<Relationship Id=\"rId%d\" "
+                "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" "
+                "Target=\"numbering.xml\"/>", max_rid + 1);
+            ooxml_splice_entry(rels, off, off, rel.data, rel.len);
+            buf_free(&rel);
+        }
+    }
+
+    ZipEntry *doc_xml = ooxml_find_entry(d, "word/document.xml");
+    if (!doc_xml || !doc_xml->data || insert_at > doc_xml->size) {
+        snprintf(err, err_cap, "missing word/document.xml");
+        return -1;
+    }
+
+    Buf lp; buf_init(&lp);
+    for (size_t i = 0; i < items->len; i++) {
+        Buf txt; buf_init(&txt);
+        jval_to_cell_str(&items->items[i], &txt);
+        buf_printf(&lp,
+            "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"%d\"/></w:numPr></w:pPr>"
+            "<w:r><w:t xml:space=\"preserve\">", num_id);
+        if (txt.len > 0) buf_xml_escape(&lp, txt.data, txt.len);
+        buf_puts(&lp, "</w:t></w:r></w:p>");
+        buf_free(&txt);
+    }
+
+    ooxml_splice_entry(doc_xml, insert_at, insert_at, lp.data, lp.len);
+    buf_free(&lp);
+    return num_id;
+}
+
+static int op_add_footnote(Doc *d, Block *blk, const char *text, const char *anchor_text,
+                           char *err, size_t err_cap) {
+    if (!text || !text[0]) {
+        snprintf(err, err_cap, "add_footnote requires non-empty 'text'");
+        return -1;
+    }
+    ZipEntry *doc_xml = ooxml_find_entry(d, blk->entry);
+    if (!doc_xml || !doc_xml->data) {
+        snprintf(err, err_cap, "entry not found: %s", blk->entry);
+        return -1;
+    }
+
+    int next_id = 1;
+    ZipEntry *fns = ooxml_find_entry(d, "word/footnotes.xml");
+    if (fns && fns->data) {
+        const char *p = (const char *)fns->data;
+        while ((p = strstr(p, "<w:footnote ")) != NULL) {
+            const char *gt = strchr(p, '>');
+            if (!gt) break;
+            char idbuf[32];
+            if (xml_get_attr(p, (size_t)(gt - p + 1), "w:id", idbuf, sizeof(idbuf))) {
+                int id = atoi(idbuf);
+                if (id >= next_id) next_id = id + 1;
+            }
+            p = gt + 1;
+        }
+    }
+
+    const char *ds = (const char *)doc_xml->data;
+    size_t ps = blk->start, pe = blk->end;
+    if (blk->type == BLK_CELL) {
+        if (!xml_find_first_elem(ds, blk->start, blk->end, "w:p", &ps, &pe)) {
+            snprintf(err, err_cap, "no <w:p> inside target cell");
+            return -1;
+        }
+    }
+
+    Buf fn_ref; buf_init(&fn_ref);
+    buf_printf(&fn_ref,
+        "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/><w:vertAlign w:val=\"superscript\"/></w:rPr>"
+        "<w:footnoteReference w:id=\"%d\"/></w:r>", next_id);
+
+    if (anchor_text && anchor_text[0]) {
+        RunSpan *runs = NULL;
+        size_t n = 0;
+        Buf concat; buf_init(&concat);
+        collect_run_spans(ds, ps, pe, &runs, &n, &concat);
+        const char *hit = concat.data ? strstr(concat.data, anchor_text) : NULL;
+        if (!hit) {
+            free_run_spans(runs, n); buf_free(&concat); buf_free(&fn_ref);
+            snprintf(err, err_cap, "anchor_text not found in target block");
+            return -1;
+        }
+        size_t m_e = (size_t)(hit - concat.data) + strlen(anchor_text);
+        size_t target_r = n;
+        for (size_t i = 0; i < n; i++) {
+            size_t rs = runs[i].concat_off, re = rs + runs[i].text_len;
+            if (m_e > rs && m_e <= re) { target_r = i; break; }
+        }
+        if (target_r == n) {
+            free_run_spans(runs, n); buf_free(&concat); buf_free(&fn_ref);
+            snprintf(err, err_cap, "failed locating anchor run for footnote");
+            return -1;
+        }
+        RunSpan *r = &runs[target_r];
+        size_t rs = r->concat_off, re = rs + r->text_len;
+        Buf rep; buf_init(&rep);
+        emit_run_with_rpr(&rep, ds, r->rpr_s, r->rpr_e, "w:t", r->text, m_e - rs);
+        buf_append(&rep, fn_ref.data, fn_ref.len);
+        if (m_e < re) emit_run_with_rpr(&rep, ds, r->rpr_s, r->rpr_e, "w:t", r->text + (m_e - rs), re - m_e);
+        ooxml_splice_entry(doc_xml, r->r_s, r->r_e, rep.data, rep.len);
+        buf_free(&rep);
+        free_run_spans(runs, n);
+        buf_free(&concat);
+    } else {
+        size_t insert_end = pe - 6;
+        if (pe < 6 || memcmp(ds + insert_end, "</w:p>", 6) != 0) {
+            buf_free(&fn_ref);
+            snprintf(err, err_cap, "malformed </w:p> on footnote target");
+            return -1;
+        }
+        ooxml_splice_entry(doc_xml, insert_end, insert_end, fn_ref.data, fn_ref.len);
+    }
+    buf_free(&fn_ref);
+
+    Buf fnel; buf_init(&fnel);
+    buf_printf(&fnel,
+        "<w:footnote w:id=\"%d\"><w:p>"
+        "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteRef/></w:r>"
+        "<w:r><w:t xml:space=\"preserve\"> ", next_id);
+    buf_xml_escape(&fnel, text, strlen(text));
+    buf_puts(&fnel, "</w:t></w:r></w:p></w:footnote>");
+
+    fns = ooxml_find_entry(d, "word/footnotes.xml");
+    if (fns && fns->data) {
+        const char *close = strstr((const char *)fns->data, "</w:footnotes>");
+        if (!close) { buf_free(&fnel); snprintf(err, err_cap, "malformed word/footnotes.xml"); return -1; }
+        size_t off = (size_t)(close - (const char *)fns->data);
+        ooxml_splice_entry(fns, off, off, fnel.data, fnel.len);
+    } else {
+        Buf full; buf_init(&full);
+        buf_puts(&full,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+            "<w:footnotes xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">"
+            "<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>"
+            "<w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>");
+        buf_append(&full, fnel.data, fnel.len);
+        buf_puts(&full, "</w:footnotes>");
+        ooxml_add_entry(d, "word/footnotes.xml", full.data, full.len);
+        buf_free(&full);
+    }
+    buf_free(&fnel);
+
+    ZipEntry *ct = ooxml_find_entry(d, "[Content_Types].xml");
+    if (ct && !strstr((const char *)ct->data, "/word/footnotes.xml")) {
+        const char *close = strstr((const char *)ct->data, "</Types>");
+        if (close) {
+            size_t off = (size_t)(close - (const char *)ct->data);
+            const char *ov = "<Override PartName=\"/word/footnotes.xml\" "
+                             "ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>";
+            ooxml_splice_entry(ct, off, off, ov, strlen(ov));
+        }
+    }
+    ZipEntry *rels = ooxml_find_entry(d, "word/_rels/document.xml.rels");
+    if (rels && !strstr((const char *)rels->data, "relationships/footnotes")) {
+        int max_rid = 0;
+        const char *p = (const char *)rels->data;
+        while ((p = strstr(p, "Id=\"rId")) != NULL) {
+            int num = atoi(p + 7);
+            if (num > max_rid) max_rid = num;
+            p += 7;
+        }
+        const char *close = strstr((const char *)rels->data, "</Relationships>");
+        if (close) {
+            size_t off = (size_t)(close - (const char *)rels->data);
+            Buf rel; buf_init(&rel);
+            buf_printf(&rel,
+                "<Relationship Id=\"rId%d\" "
+                "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes\" "
+                "Target=\"footnotes.xml\"/>", max_rid + 1);
+            ooxml_splice_entry(rels, off, off, rel.data, rel.len);
+            buf_free(&rel);
+        }
+    }
+    return next_id;
+}
+
 /* ---- Main DOCX Op Dispatcher ---- */
 int docx_apply_op(Doc *d, const JVal *op, const PatchOpts *opts, Buf *diff_out,
                   char *err, size_t err_cap) {
@@ -1684,6 +2096,57 @@ int docx_apply_op(Doc *d, const JVal *op, const PatchOpts *opts, Buf *diff_out,
         buf_puts(diff_out, "{\"op\":"); buf_json_cstr(diff_out, kind);
         buf_printf(diff_out, ",\"resolved\":%d,\"remaining_revisions\":%zu}", total, d->n_revisions);
         return 0;
+    }
+
+    if (strcmp(kind, "insert_table") == 0 || strcmp(kind, "insert_list") == 0) {
+        const char *id = json_obj_str(op, "id");
+        if (!id) id = json_obj_str(op, "after_id");
+        const char *exp_hash = json_obj_str(op, "expected_hash");
+        ZipEntry *doc_xml = ooxml_find_entry(d, "word/document.xml");
+        if (!doc_xml || !doc_xml->data) { snprintf(err, err_cap, "missing word/document.xml"); return -1; }
+        size_t insert_at = 0;
+        char target_id[48] = "end";
+        if (id && id[0] && strcmp(id, "end") != 0) {
+            Block *blk = doc_find_block(d, id);
+            if (!blk) { snprintf(err, err_cap, "block not found: %s", id); return -1; }
+            if (exp_hash && exp_hash[0] && strcmp(blk->hash, exp_hash) != 0) {
+                snprintf(err, err_cap, "hash conflict on %s: expected %s, actual %s", id, exp_hash, blk->hash);
+                return -1;
+            }
+            if (strcmp(blk->entry, "word/document.xml") != 0) {
+                snprintf(err, err_cap, "%s target must be in word/document.xml", kind);
+                return -1;
+            }
+            insert_at = blk->end;
+            snprintf(target_id, sizeof(target_id), "%s", blk->id);
+        } else {
+            insert_at = docx_body_end_insert_pos((const char *)doc_xml->data, doc_xml->size);
+        }
+        int prev_tables = 0;
+        for (size_t i = 0; i < d->n_blocks; i++) {
+            if (d->blocks[i].type == BLK_TABLE) prev_tables++;
+        }
+        if (strcmp(kind, "insert_table") == 0) {
+            JVal *rows = json_obj_get(op, "rows");
+            bool hdr = json_obj_bool(op, "header", true);
+            if (op_insert_table(d, insert_at, rows, hdr, err, err_cap) != 0) return -1;
+            if (docx_reindex(d, err, err_cap) != 0) return -1;
+            buf_puts(diff_out, "{\"op\":\"insert_table\",\"id\":");
+            buf_json_cstr(diff_out, target_id);
+            buf_printf(diff_out, ",\"created_id\":\"t%d\",\"rows\":%zu}", prev_tables + 1, rows->len);
+            return 0;
+        } else {
+            JVal *items = json_obj_get(op, "items");
+            bool ordered = json_obj_bool(op, "ordered", false);
+            int nid = op_insert_list(d, insert_at, items, ordered, err, err_cap);
+            if (nid < 0) return -1;
+            if (docx_reindex(d, err, err_cap) != 0) return -1;
+            buf_puts(diff_out, "{\"op\":\"insert_list\",\"id\":");
+            buf_json_cstr(diff_out, target_id);
+            buf_printf(diff_out, ",\"num_id\":%d,\"ordered\":%s,\"items\":%zu}",
+                       nid, ordered ? "true" : "false", items->len);
+            return 0;
+        }
     }
 
     const char *id = json_obj_str(op, "id");
@@ -1827,6 +2290,12 @@ int docx_apply_op(Doc *d, const JVal *op, const PatchOpts *opts, Buf *diff_out,
         if (op_delete_row(e, blk, ridx, err, err_cap) != 0) { free(before_text); return -1; }
     } else if (strcmp(kind, "replace_section") == 0) {
         if (op_replace_section(d, target_id, op, err, err_cap) != 0) { free(before_text); return -1; }
+    } else if (strcmp(kind, "add_footnote") == 0) {
+        const char *text = json_obj_str(op, "text");
+        const char *anchor = json_obj_str(op, "anchor_text");
+        int fid = op_add_footnote(d, blk, text, anchor, err, err_cap);
+        if (fid < 0) { free(before_text); return -1; }
+        snprintf(result_id, sizeof(result_id), "fn_%d", fid);
     } else if (strcmp(kind, "insert_image") == 0) {
         const char *img_path = json_obj_str(op, "path");
         double width_in = json_obj_double(op, "width_inches", 5.0);

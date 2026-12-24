@@ -14,6 +14,8 @@ VERSION="${DOCPATCH_VERSION:-latest}"
 
 if [ -n "${DOCPATCH_INSTALL_DIR:-}" ]; then
   INSTALL_DIR="$DOCPATCH_INSTALL_DIR"
+elif [ -n "${INSTALL_DIR:-}" ]; then
+  INSTALL_DIR="$INSTALL_DIR"
 elif [ "$(id -u)" -eq 0 ]; then
   INSTALL_DIR="/usr/local/bin"
 else

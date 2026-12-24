@@ -303,13 +303,13 @@ def main():
         rc, out, _ = run([BIN, "validate", txt_path])
         assert rc == 0 and json.loads(out)["valid"] is True
 
-        print("[S9] MCP v1 tools/list payload size check (<2 KB / <500 tokens)...")
+        print("[S9] MCP v1 tools/list payload size check (<3.2 KB / <800 tokens)...")
         p = subprocess.run([BIN, "mcp"], input=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         assert p.returncode == 0
         mcp_tools = json.dumps(json.loads(p.stdout.decode())["result"], separators=(",", ":"))
-        print(f"     MCP v1 tools/list: {len(mcp_tools)} bytes (~{len(mcp_tools)//4} tokens), 7 tools")
-        assert len(mcp_tools) < 2000
+        print(f"     MCP v1 tools/list: {len(mcp_tools)} bytes (~{len(mcp_tools)//4} tokens), 9 tools")
+        assert len(mcp_tools) < 3200
 
         print("ALL 9 NASTY-DOCX & V1 STRESS SUITES PASSED (with LibreOffice + python-docx + ElementTree)!")
     finally:

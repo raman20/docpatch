@@ -100,6 +100,7 @@ static int load_snapshot_with_kind(Doc *d, const char *spath, DocKind kind, char
         case DOC_HTML: return html_load(d, spath, err, err_cap);
         case DOC_TXT:  return txt_load(d, spath, err, err_cap);
         case DOC_MD:   return md_load(d, spath, err, err_cap);
+        case DOC_PDF:  return pdf_load(d, spath, err, err_cap);
     }
     return -1;
 }

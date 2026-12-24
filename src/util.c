@@ -128,6 +128,63 @@ static void append_utf8(Buf *b, unsigned int cp) {
     }
 }
 
+void buf_base64_encode(Buf *b, const uint8_t *data, size_t len) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t i = 0;
+    while (i + 3 <= len) {
+        uint32_t v = ((uint32_t)data[i] << 16) | ((uint32_t)data[i + 1] << 8) | (uint32_t)data[i + 2];
+        buf_putc(b, tbl[(v >> 18) & 63]);
+        buf_putc(b, tbl[(v >> 12) & 63]);
+        buf_putc(b, tbl[(v >> 6) & 63]);
+        buf_putc(b, tbl[v & 63]);
+        i += 3;
+    }
+    if (i + 1 == len) {
+        uint32_t v = (uint32_t)data[i] << 16;
+        buf_putc(b, tbl[(v >> 18) & 63]);
+        buf_putc(b, tbl[(v >> 12) & 63]);
+        buf_putc(b, '=');
+        buf_putc(b, '=');
+    } else if (i + 2 == len) {
+        uint32_t v = ((uint32_t)data[i] << 16) | ((uint32_t)data[i + 1] << 8);
+        buf_putc(b, tbl[(v >> 18) & 63]);
+        buf_putc(b, tbl[(v >> 12) & 63]);
+        buf_putc(b, tbl[(v >> 6) & 63]);
+        buf_putc(b, '=');
+    }
+}
+
+bool find_exe_on_path(const char *name, char *out, size_t out_cap) {
+    if (!name || !name[0]) return false;
+    if (strchr(name, '/')) {
+        if (access(name, X_OK) == 0) {
+            if (out && out_cap) snprintf(out, out_cap, "%s", name);
+            return true;
+        }
+        return false;
+    }
+    const char *path_env = getenv("PATH");
+    if (!path_env) return false;
+    const char *p = path_env;
+    while (*p) {
+        const char *colon = strchr(p, ':');
+        size_t dlen = colon ? (size_t)(colon - p) : strlen(p);
+        if (dlen > 0 && dlen + 1 + strlen(name) + 1 < 1024) {
+            char cand[1024];
+            memcpy(cand, p, dlen);
+            cand[dlen] = '/';
+            strcpy(cand + dlen + 1, name);
+            if (access(cand, X_OK) == 0) {
+                if (out && out_cap) snprintf(out, out_cap, "%s", cand);
+                return true;
+            }
+        }
+        if (!colon) break;
+        p = colon + 1;
+    }
+    return false;
+}
+
 void buf_xml_unescape(Buf *b, const char *s, size_t len) {
     for (size_t i = 0; i < len; ) {
         if (s[i] == '&') {
@@ -510,6 +567,7 @@ const char *block_type_name(BlockType t) {
         case BLK_SLIDE:    return "slide";
         case BLK_NOTE:     return "note";
         case BLK_SHEET:    return "sheet";
+        case BLK_PAGE:     return "page";
     }
     return "paragraph";
 }
@@ -522,6 +580,7 @@ const char *doc_kind_name(DocKind k) {
         case DOC_TXT:  return "txt";
         case DOC_PPTX: return "pptx";
         case DOC_XLSX: return "xlsx";
+        case DOC_PDF:  return "pdf";
     }
     return "md";
 }
@@ -538,6 +597,7 @@ DocKind detect_doc_kind(const char *path) {
     if (n >= 5 && strcasecmp(path + n - 5, ".html") == 0) return DOC_HTML;
     if (n >= 4 && strcasecmp(path + n - 4, ".htm") == 0)  return DOC_HTML;
     if (n >= 4 && strcasecmp(path + n - 4, ".txt") == 0)  return DOC_TXT;
+    if (n >= 4 && strcasecmp(path + n - 4, ".pdf") == 0)  return DOC_PDF;
     return DOC_MD;
 }
 
@@ -614,6 +674,7 @@ int doc_load(Doc *d, const char *path, char *err, size_t err_cap) {
         case DOC_HTML: return html_load(d, path, err, err_cap);
         case DOC_TXT:  return txt_load(d, path, err, err_cap);
         case DOC_MD:   return md_load(d, path, err, err_cap);
+        case DOC_PDF:  return pdf_load(d, path, err, err_cap);
     }
     return -1;
 }
@@ -639,6 +700,7 @@ int doc_save(Doc *d, char *err, size_t err_cap) {
         case DOC_HTML: return html_save(d, err, err_cap);
         case DOC_TXT:  return txt_save(d, err, err_cap);
         case DOC_MD:   return md_save(d, err, err_cap);
+        case DOC_PDF:  snprintf(err, err_cap, "PDF files are read-only in docpatch"); return -1;
     }
     return -1;
 }

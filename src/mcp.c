@@ -7,20 +7,24 @@
 
 static const char *TOOLS_JSON =
 "["
-"{\"name\":\"doc_outline\",\"description\":\"Headings/slides/sheets, counts, parts, and redlines with IDs/hashes (.docx/.pptx/.xlsx/.md/.html/.txt).\","
+"{\"name\":\"doc_outline\",\"description\":\"Headings/slides/sheets/pages, counts, parts, and redlines with IDs/hashes (.docx/.pptx/.xlsx/.pdf/.md/.html/.txt).\","
   "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},"
-"{\"name\":\"doc_read\",\"description\":\"Read blocks/cells/sheets/ranges by ID or section (section:true), with optional raw XML/HTML.\","
+"{\"name\":\"doc_read\",\"description\":\"Read blocks/cells/sheets/ranges/pages by ID or section (section:true), with optional raw XML/HTML.\","
   "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"ids\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"xml\":{\"type\":\"boolean\"},\"section\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"ids\"]}},"
 "{\"name\":\"doc_search\",\"description\":\"Literal or regex search returning matching IDs, hashes, and snippets.\","
   "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"query\":{\"type\":\"string\"},\"regex\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"query\"]}},"
-"{\"name\":\"doc_patch\",\"description\":\"Atomic hash-checked patch ops (replace_text/block/section, insert_after, delete, set_cell, add/delete_row, edit_part, add_comment, insert_image, accept/reject_changes).\","
-  "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"ops\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}},\"track_changes\":{\"type\":\"boolean\"},\"author\":{\"type\":\"string\"}},\"required\":[\"path\",\"ops\"]}},"
+"{\"name\":\"doc_patch\",\"description\":\"Atomic hash-checked patch ops (replace_text/block/section, insert_after/table/list/image, delete, set_cell, add/delete_row, edit_part, add_comment/footnote, accept/reject_changes; optional dry_run).\","
+  "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"ops\":{\"type\":\"array\",\"items\":{\"type\":\"object\"}},\"track_changes\":{\"type\":\"boolean\"},\"author\":{\"type\":\"string\"},\"dry_run\":{\"type\":\"boolean\"}},\"required\":[\"path\",\"ops\"]}},"
 "{\"name\":\"doc_history\",\"description\":\"Diff against or revert to a local snapshot.\","
   "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"action\":{\"type\":\"string\",\"enum\":[\"diff\",\"revert\"]},\"version\":{\"type\":\"integer\"}},\"required\":[\"path\",\"action\"]}},"
-"{\"name\":\"doc_validate\",\"description\":\"Validate OOXML ZIP/XML/rels, HTML, Markdown, or text.\","
+"{\"name\":\"doc_validate\",\"description\":\"Validate OOXML ZIP/XML/rels, PDF, HTML, Markdown, or text.\","
   "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},"
-"{\"name\":\"doc_create\",\"description\":\"Create a styled .docx from Markdown and/or title.\","
-  "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"markdown\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"}},\"required\":[\"path\"]}}"
+"{\"name\":\"doc_create\",\"description\":\"Create a .docx from Markdown/title, or clone a .docx/.pptx/.xlsx template with {{placeholder}} vars.\","
+  "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"markdown\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"from_template\":{\"type\":\"string\"},\"vars\":{\"type\":\"object\"}},\"required\":[\"path\"]}},"
+"{\"name\":\"doc_export\",\"description\":\"Export any supported document to md, html, txt (built-in), or pdf (via LibreOffice).\","
+  "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"to\":{\"type\":\"string\",\"enum\":[\"md\",\"html\",\"txt\",\"pdf\"]},\"output_path\":{\"type\":\"string\"}},\"required\":[\"path\",\"to\"]}},"
+"{\"name\":\"doc_preview\",\"description\":\"Generate self-contained HTML preview (with tracked changes, comments, optional snapshot diff) or PNG page images.\","
+  "\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"format\":{\"type\":\"string\",\"enum\":[\"html\",\"png\"]},\"output_path\":{\"type\":\"string\"},\"diff\":{\"type\":\"boolean\"},\"snapshot\":{\"type\":\"integer\"},\"dpi\":{\"type\":\"integer\"}},\"required\":[\"path\"]}}"
 "]";
 
 static void mcp_send_result(const JVal *id, const char *result_json) {
@@ -82,7 +86,8 @@ static void mcp_handle_call(const JVal *id, const JVal *params) {
         if (!q) { buf_free(&res); mcp_send_error(id, -32602, "missing query"); return; }
         rc = cmd_search(path, q, re, &res);
     } else if (strcmp(name, "doc_patch") == 0) {
-        rc = cmd_patch(path, args, &res);
+        bool dry_run = json_obj_bool(args, "dry_run", false);
+        rc = cmd_patch_ex(path, args, dry_run, &res);
     } else if (strcmp(name, "doc_history") == 0) {
         const char *act = json_obj_str(args, "action");
         int ver = json_obj_int(args, "version", 0);
@@ -92,9 +97,26 @@ static void mcp_handle_call(const JVal *id, const JVal *params) {
     } else if (strcmp(name, "doc_validate") == 0) {
         rc = cmd_validate(path, &res);
     } else if (strcmp(name, "doc_create") == 0) {
-        const char *md = json_obj_str(args, "markdown");
-        const char *title = json_obj_str(args, "title");
-        rc = cmd_create(path, md ? md : "", md ? strlen(md) : 0, title, &res);
+        const char *tpl = json_obj_str(args, "from_template");
+        if (tpl && tpl[0]) {
+            const JVal *vars = json_obj_get(args, "vars");
+            rc = cmd_create_from_template(path, tpl, vars, &res);
+        } else {
+            const char *md = json_obj_str(args, "markdown");
+            const char *title = json_obj_str(args, "title");
+            rc = cmd_create(path, md ? md : "", md ? strlen(md) : 0, title, &res);
+        }
+    } else if (strcmp(name, "doc_export") == 0) {
+        const char *to = json_obj_str(args, "to");
+        const char *outp = json_obj_str(args, "output_path");
+        rc = cmd_export(path, to, outp, true, &res);
+    } else if (strcmp(name, "doc_preview") == 0) {
+        const char *fmt = json_obj_str(args, "format");
+        const char *outp = json_obj_str(args, "output_path");
+        bool diff = json_obj_bool(args, "diff", false);
+        int snap = json_obj_int(args, "snapshot", 0);
+        int dpi = json_obj_int(args, "dpi", 150);
+        rc = cmd_preview(path, fmt, outp, diff, snap, dpi, true, false, -1, false, &res);
     } else {
         buf_free(&res);
         mcp_send_error(id, -32601, "unknown tool");
