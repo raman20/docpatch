@@ -842,7 +842,7 @@ static int preview_serve(const char *path, bool diff_mode, int snapshot_ver, int
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
 
     if (req_port < 0) {
         /* Try default 4173 first, fallback to ephemeral 0 */
