@@ -18,6 +18,10 @@ Installs a verified binary from [GitHub Releases](https://github.com/raman20/doc
 curl -fsSL https://raw.githubusercontent.com/raman20/docpatch/main/install.sh | sh
 ```
 
+![docpatch local HTML preview showing tracked changes, comments, tables, and footnotes](docs/preview-demo.png)
+
+*Local live browser preview: `docpatch preview agreement.docx --serve --open`*
+
 Customize destination or version:
 
 ```bash
